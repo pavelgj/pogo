@@ -1,43 +1,60 @@
 # goui
 
-A 100% Go full-stack web framework proof of concept (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods.
+A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods and TinyGo 0.42+ production WASM bundles.
+
+## Requirements
+
+- **Go 1.27+** (required for generic methods like `c.UseState(...)` and `srv.HandleRoute(...)`)
+- **TinyGo 0.42+** (optional, recommended for production WASM builds)
+- **Binaryen `wasm-opt`** and **`brotli`** (optional, auto-detected by `goui build`)
 
 ## Packages
 
-- `ui`: Typed VDOM builders, stateful function components, Go 1.27 generic hook methods (`c.UseState`, `c.UseStateFunc`, `c.UseMemo`, `c.UseRef`, `c.UseEffect`, `c.UseContext`), keyed fiber reconciler, SSR HTML renderer, and `js/wasm` browser DOM driver.
-- `app`: Shared route specs (`app.DefineRoute`), SSR server with `/_goui/data` navigation loader endpoint, and WASM hydrator + History API client router (`app.Link`, `app.UseRouter`).
-- `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `ep.Call`). The WASM build calls browser `fetch` directly and avoids importing `net/http`.
-- `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration testing with `go test`.
-- `cmd/goui`: Pure-Go CLI (`dev`, `build`, `test`) with file watching, SSE live reload, compile-error overlay, content-hashed assets, pre-compressed gzip WASM, and pluggable `--compiler=go|tinygo`.
-- `examples/demo`: Multi-page SSR + WASM sample app (Counter, server-backed Todos, client-side routing, and pure-Go component tests).
+- `ui`: Typed HTML & SVG VDOM builders, stateful components, Go 1.27 generic hook methods (`c.UseState`, `c.UseStateFunc`, `c.UseMemo`, `c.UseRef`, `c.UseDOMRef`, `c.UseEffect`, `c.UseContext`), `ErrorBoundary`, `UnsafeHTML`, LIS keyed reconciler, SSR HTML renderer, and delegated `js/wasm` DOM host.
+- `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), custom 404/error views, SSR server, and WASM hydrator.
+- `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
+- `wire`: Thin JSON codec using `encoding/json` on native Go and browser `JSON.parse`/`JSON.stringify` on WASM (keeping TinyGo bundles small while honoring `json:"..."` tags, embedded structs, and `encoding.TextMarshaler`).
+- `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
+- `cmd/goui`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
 
-Run tests (no browser required):
+Run all pure-Go unit, component, hydration, and mocked-RPC tests:
 
 ```bash
 go run ./cmd/goui test -v ./...
 ```
 
-Start the dev server with live reload:
+Start the dev server (uses standard Go for ~170ms warm WASM rebuilds):
 
 ```bash
 go run ./cmd/goui dev --dir ./examples/demo
 # open http://localhost:3000
 ```
 
-Build a production bundle and run it:
+Build an optimized production bundle with TinyGo and inspect package sizes:
 
 ```bash
-go run ./cmd/goui build --dir ./examples/demo
+go run ./cmd/goui build --dir ./examples/demo --compiler tinygo --analyze
 ./examples/demo/dist/server
 ```
 
-## TinyGo notes
+Scaffold a new project:
 
-Recommended workflow: use standard Go in dev (`--compiler=go`, ~230ms warm rebuilds) and TinyGo for prod builds (`--compiler=tinygo`, requires TinyGo 0.42+ for Go 1.27 generic methods).
+```bash
+go run ./cmd/goui new ./my-app --goui-dir .
+```
 
-When `wasm-opt` (Binaryen) and `brotli` are in `PATH`, `goui build --compiler=tinygo` automatically runs `wasm-opt -Oz` and pre-compresses `.wasm.br` alongside `.wasm.gz`, and `app.Server` serves `Content-Encoding: br` automatically.
+## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs goui)
 
-- Client `rpc` and `app` code uses browser `fetch` via `syscall/js` instead of `net/http`.
-- Components can optionally be registered with `ui.Define` for reflection-free component identity.
+| Metric | React 19 + Vite | goui (TinyGo 0.45) | goui (Go 1.27) |
+|---|---:|---:|---:|
+| 3-page demo client bundle (Brotli, incl. `wasm_exec.js`) | 59.9 KB | ~110 KB | ~680 KB |
+| Warm dev 1-file rebuild | 0.66 s | 2.95 s | 0.17 s |
+| SSR 100 items | 528 us | 103 us (Go server) | 103 us |
+| Chrome: cold load to ready (localhost, br) | 7.3 ms | 9.9 ms | 14.0 ms |
+| Chrome: create 1,000 rows | 18.4 ms | 57.0 ms | 72.1 ms |
+| Chrome: update every 10th row (1,000) | 9.3 ms | 11.8 ms | 20.7 ms |
+| Chrome: swap 2 rows (1,000, keyed) | 20.9 ms | 12.9 ms | 18.0 ms |
+| Chrome: remove 1 row (from 1,000) | 17.2 ms | 17.9 ms | 17.4 ms |
+| Chrome: 100 rapid counter clicks | 17.6 ms | 14.6 ms | 15.7 ms |

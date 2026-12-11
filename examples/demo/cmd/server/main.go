@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 
 	"goui/app"
 	"goui/examples/demo/shared"
+	"goui/rpc"
 )
 
 type todoStore struct {
@@ -40,10 +40,21 @@ func (s *todoStore) List() []shared.Todo {
 	return out
 }
 
+func (s *todoStore) Get(id string) (shared.Todo, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.items {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return shared.Todo{}, false
+}
+
 func (s *todoStore) Add(title string) (shared.Todo, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return shared.Todo{}, errors.New("title is required")
+		return shared.Todo{}, rpc.StatusError(http.StatusUnprocessableEntity, "title is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -62,7 +73,7 @@ func (s *todoStore) Toggle(id string) (shared.Todo, error) {
 			return s.items[i], nil
 		}
 	}
-	return shared.Todo{}, errors.New("todo not found")
+	return shared.Todo{}, rpc.StatusError(http.StatusNotFound, "todo not found")
 }
 
 func (s *todoStore) Delete(id string) bool {
@@ -81,8 +92,16 @@ func main() {
 	store := newTodoStore()
 
 	srv := app.NewServer(app.ServerConfig{
-		Layout:      shared.Layout,
-		Stylesheets: []string{"/public/styles.css"},
+		Layout:       shared.Layout,
+		Stylesheets:  []string{"/public/styles.css"},
+		NotFoundView: shared.NotFoundPage,
+	})
+
+	srv.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Powered-By", "goui")
+			next.ServeHTTP(w, r)
+		})
 	})
 
 	// SSR page routes + server data loaders.
@@ -95,6 +114,14 @@ func main() {
 
 	srv.HandleRoute(shared.TodosRoute, func(ctx context.Context, r *http.Request) (shared.TodosProps, error) {
 		return shared.TodosProps{Items: store.List()}, nil
+	})
+
+	srv.HandleRoute(shared.TodoDetailRoute, func(ctx context.Context, r *http.Request) (shared.TodoDetailProps, error) {
+		item, ok := store.Get(app.Param(r, "id"))
+		if !ok {
+			return shared.TodoDetailProps{}, app.NotFound()
+		}
+		return shared.TodoDetailProps{Item: item}, nil
 	})
 
 	srv.HandleRoute(shared.AboutRoute, func(ctx context.Context, r *http.Request) (shared.AboutProps, error) {

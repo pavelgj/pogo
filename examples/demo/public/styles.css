@@ -35,6 +35,9 @@ body {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
   font-weight: 700;
   font-size: 1.1rem;
   letter-spacing: -0.02em;
@@ -181,6 +184,15 @@ body {
   align-items: center;
   gap: 0.6rem;
   cursor: pointer;
+}
+
+.todo-link {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.todo-link:hover {
+  text-decoration: underline;
 }
 
 .done {

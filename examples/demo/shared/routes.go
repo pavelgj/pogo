@@ -22,6 +22,10 @@ type TodosProps struct {
 	Items []Todo `json:"items"`
 }
 
+type TodoDetailProps struct {
+	Item Todo `json:"item"`
+}
+
 type AboutProps struct {
 	GoVersion string `json:"goVersion"`
 }
@@ -30,6 +34,15 @@ type AboutProps struct {
 var (
 	HomeRoute  = app.DefineRoute("/", "Home - goui", HomePage)
 	TodosRoute = app.DefineRoute("/todos", "Todos - goui", TodosPage)
+
+	TodoDetailRoute = app.DefineRoute("/todos/:id", "Todo - goui", TodoDetailPage).
+			WithHead(func(p TodoDetailProps) app.Head {
+			return app.Head{
+				Title:       p.Item.Title + " - goui",
+				Description: "Details for todo #" + p.Item.ID,
+			}
+		})
+
 	AboutRoute = app.DefineRoute("/about", "About - goui", AboutPage)
 )
 
