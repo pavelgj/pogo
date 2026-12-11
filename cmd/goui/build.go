@@ -23,6 +23,7 @@ func runBuildCmd(args []string) error {
 	dir := fsFlags.String("dir", ".", "project directory")
 	outOverride := fsFlags.String("out", "", "output directory (overrides goui.json)")
 	compilerOverride := fsFlags.String("compiler", "", "wasm compiler: go or tinygo")
+	analyze := fsFlags.Bool("analyze", false, "print per-package WASM size breakdown (TinyGo)")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -40,6 +41,9 @@ func runBuildCmd(args []string) error {
 	}
 	if *compilerOverride != "" {
 		cfg.Compiler = *compilerOverride
+	}
+	if err := checkToolchain(cfg.Compiler); err != nil {
+		return err
 	}
 
 	start := time.Now()
@@ -137,6 +141,12 @@ func runBuildCmd(args []string) error {
 		fmt.Printf("  %-34s -> %s\n", orig, hashed)
 	}
 	fmt.Printf("\nRun production server:\n  %s\n", serverOut)
+	if *analyze {
+		fmt.Println()
+		if err := analyzeWASM(absDir, cfg.Client, cfg.Compiler); err != nil {
+			fmt.Fprintf(os.Stderr, "analyze warning: %v\n", err)
+		}
+	}
 	return nil
 }
 

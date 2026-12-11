@@ -6,8 +6,67 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+func checkToolchain(compiler string) error {
+	out, err := exec.Command("go", "version").Output()
+	if err != nil {
+		return fmt.Errorf("go not found in PATH (goui requires Go 1.27+)")
+	}
+	if maj, min, ok := parseGoVersion(string(out)); ok {
+		if maj < 1 || (maj == 1 && min < 27) {
+			return fmt.Errorf("goui requires Go 1.27+ for generic methods (found go%d.%d)", maj, min)
+		}
+	}
+
+	if compiler == "tinygo" {
+		tout, err := exec.Command("tinygo", "version").Output()
+		if err != nil {
+			return fmt.Errorf("tinygo not found in PATH (install TinyGo 0.42+ or use --compiler=go)")
+		}
+		if maj, min, ok := parseTinyGoVersion(string(tout)); ok {
+			if maj == 0 && min < 42 {
+				return fmt.Errorf("goui requires TinyGo 0.42+ for Go 1.27 generic methods (found tinygo %d.%d)", maj, min)
+			}
+		}
+	}
+	return nil
+}
+
+func parseGoVersion(s string) (int, int, bool) {
+	for _, field := range strings.Fields(s) {
+		if v, ok := strings.CutPrefix(field, "go"); ok {
+			parts := strings.Split(v, ".")
+			if len(parts) >= 2 {
+				maj, err1 := strconv.Atoi(parts[0])
+				min, err2 := strconv.Atoi(parts[1])
+				if err1 == nil && err2 == nil {
+					return maj, min, true
+				}
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func parseTinyGoVersion(s string) (int, int, bool) {
+	fields := strings.Fields(s)
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "version" {
+			parts := strings.Split(fields[i+1], ".")
+			if len(parts) >= 2 {
+				maj, err1 := strconv.Atoi(parts[0])
+				min, err2 := strconv.Atoi(parts[1])
+				if err1 == nil && err2 == nil {
+					return maj, min, true
+				}
+			}
+		}
+	}
+	return 0, 0, false
+}
 
 func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {

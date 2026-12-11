@@ -51,6 +51,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "new":
+		err = runNewCmd(args)
 	case "dev":
 		err = runDevCmd(args)
 	case "build":
@@ -76,8 +78,9 @@ func usage() {
 	fmt.Println(`goui - 100% Go full-stack framework CLI
 
 Usage:
+  goui new   <dir> [--module name] [--goui-dir path]
   goui dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
-  goui build [--dir .] [--out ./dist] [--compiler go|tinygo]
+  goui build [--dir .] [--out ./dist] [--compiler go|tinygo] [--analyze]
   goui test  [--dir .] [go test args...]`)
 }
 

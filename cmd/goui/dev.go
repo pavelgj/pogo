@@ -45,6 +45,9 @@ func runDevCmd(args []string) error {
 	if *compilerOverride != "" {
 		cfg.Compiler = *compilerOverride
 	}
+	if err := checkToolchain(cfg.Compiler); err != nil {
+		return err
+	}
 
 	wasmExecPath, err := findWasmExec(cfg.Compiler)
 	if err != nil {
