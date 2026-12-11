@@ -2,6 +2,23 @@
 
 A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods and TinyGo 0.42+ production WASM bundles.
 
+## When to use pogo (and when not to)
+
+`pogo` is an experiment in how far a 100% Go full-stack framework can go with Go 1.27 generic methods and TinyGo. It is surprisingly competitive on bundle size (~90-120 KB brotli) and update speed, but it does not try to out-JS a mature JavaScript framework.
+
+### Good fits
+
+- **Internal tools, dashboards, and self-hosted admin UIs**: One language, one `go.mod`, zero `node_modules` or JS bundler churn. Fast SSR, pure-Go component tests (`go test -race ./...`), and simple deployment matter more than shaving 30 KB off cold mobile loads.
+- **Web UIs bundled with Go CLIs or local dev tools**: If you already ship a Go binary that needs a local web console (observability UI, DB browser, dev dashboard), keeping the entire stack in one Go repo is much simpler than maintaining a separate Node/React frontend.
+- **Client-side Go logic**: Apps that already have real Go code (validators, parsers, policy engines, local-first tools) that you want to run in the browser while sharing exact types across server loaders and RPCs.
+
+### Probably use something else if
+
+- **You rely heavily on the JS component ecosystem**: Off-the-shelf rich text editors, data grids, charting libraries, and accessible UI kits (Radix, shadcn, Monaco, etc.) live in JS/TS. Wrapping them from WASM gets tedious quickly.
+- **You are building a public, mobile-first consumer site**: Native JS frameworks still win on smallest cold-start payloads, bulk initial DOM creation (no WASM/JS bridge), and mature browser profiling/DevTools.
+- **You want stateful HMR and frontend-first DX**: `pogo dev` rebuilds in ~170 ms with standard Go, but it does a full page reload rather than preserving component state like Vite Fast Refresh.
+- **You only need light interactivity on top of Go SSR**: If you want 100% Go without a client-side VDOM runtime, Go + `templ` + HTMX/Datastar ships far less to the browser.
+
 ## Requirements
 
 - **Go 1.27+** (required for generic methods like `c.UseState(...)` and `srv.HandleRoute(...)`)
