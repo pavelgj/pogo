@@ -114,6 +114,7 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 		return app.Head{
 			Title:       "Item " + p.ID,
 			Description: "Details for " + p.ID,
+			Meta:        map[string]string{"og:title": "Item " + p.ID, "robots": "noindex"},
 		}
 	})
 
@@ -165,6 +166,10 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 	}
 	if !strings.Contains(body, "<title>Item 42</title>") || !strings.Contains(body, `content="Details for 42"`) {
 		t.Fatalf("missing dynamic head tags: %s", body)
+	}
+	if !strings.Contains(body, `<meta property="og:title" content="Item 42" data-pogo-head>`) ||
+		!strings.Contains(body, `<meta name="robots" content="noindex" data-pogo-head>`) {
+		t.Fatalf("meta tags should use property= for og: keys and name= otherwise: %s", body)
 	}
 	if !strings.Contains(body, "id=42 q=active") {
 		t.Fatalf("missing query param in SSR: %s", body)
@@ -222,6 +227,18 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 	var httpErr *rpc.HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnauthorized || httpErr.Message != "sign in required" {
 		t.Fatalf("expected 401 HTTPError, got %v", err)
+	}
+
+	// Wrong method on an RPC path is a JSON 405, not the page handler's 404.
+	getResp, err := http.Get(ts.URL + "/api/auth-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	getBody, _ := io.ReadAll(getResp.Body)
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed || getResp.Header.Get("Allow") != "POST" ||
+		!strings.Contains(string(getBody), `"error":"method not allowed"`) {
+		t.Fatalf("expected JSON 405 with Allow: POST, got %d %q: %s", getResp.StatusCode, getResp.Header.Get("Allow"), getBody)
 	}
 }
 

@@ -94,16 +94,16 @@ type eventKV struct {
 // Attributes, props, and events are stored in small slices instead of maps because
 // most elements have 0-2 entries, avoiding per-element map allocations during renders.
 type Element struct {
-	tag       string
-	ns        string
-	key       string
-	attrs     []attrKV
-	props     []propKV
-	events    []eventKV
-	children  []Node
-	rawHTML   string
-	hasRaw    bool
-	domRef    *DOMRef
+	tag      string
+	ns       string
+	key      string
+	attrs    []attrKV
+	props    []propKV
+	events   []eventKV
+	children []Node
+	rawHTML  string
+	hasRaw   bool
+	domRef   *DOMRef
 }
 
 // Tag returns the HTML tag name.

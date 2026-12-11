@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -18,77 +19,6 @@ var DefaultBaseURL = ""
 
 // DefaultHTTPClient is used by Endpoint.Call on non-WASM targets.
 var DefaultHTTPClient = http.DefaultClient
-
-type mockHandler func(ctx context.Context, payload []byte) (int, []byte, error)
-
-var (
-	mockMu sync.RWMutex
-	mocks  = make(map[string]mockHandler)
-)
-
-func mockKey(method, path string) string {
-	return method + " " + path
-}
-
-type cleanupT interface {
-	Cleanup(func())
-}
-
-// Mock intercepts Endpoint.Call (and rpc.UseMutation) in pure-Go tests without
-// starting an HTTP server. Mocked mutations run synchronously so tests stay deterministic.
-func Mock[Req, Resp any](t cleanupT, ep Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
-	key := mockKey(ep.Method, ep.Path)
-	h := func(ctx context.Context, payload []byte) (int, []byte, error) {
-		var req Req
-		if len(payload) > 0 {
-			if err := json.Unmarshal(payload, &req); err != nil {
-				b, _ := json.Marshal(errorBody{Error: err.Error()})
-				return http.StatusBadRequest, b, nil
-			}
-		}
-		resp, err := fn(ctx, req)
-		if err != nil {
-			status := http.StatusBadRequest
-			msg := err.Error()
-			var he *HTTPError
-			if errors.As(err, &he) && he.Status > 0 {
-				status = he.Status
-				msg = he.Error()
-			}
-			b, _ := json.Marshal(errorBody{Error: msg})
-			return status, b, nil
-		}
-		b, err := json.Marshal(resp)
-		if err != nil {
-			return http.StatusInternalServerError, nil, err
-		}
-		return http.StatusOK, b, nil
-	}
-
-	mockMu.Lock()
-	prev, hadPrev := mocks[key]
-	mocks[key] = h
-	mockMu.Unlock()
-
-	if t != nil {
-		t.Cleanup(func() {
-			mockMu.Lock()
-			if hadPrev {
-				mocks[key] = prev
-			} else {
-				delete(mocks, key)
-			}
-			mockMu.Unlock()
-		})
-	}
-}
-
-func shouldRunSync(method, path string) bool {
-	mockMu.RLock()
-	_, ok := mocks[mockKey(method, path)]
-	mockMu.RUnlock()
-	return ok
-}
 
 type responseWriterKey struct{}
 
@@ -119,13 +49,6 @@ func SetHeader(ctx context.Context, key, value string) {
 }
 
 func doJSONRequest(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
-	mockMu.RLock()
-	h, mocked := mocks[mockKey(method, path)]
-	mockMu.RUnlock()
-	if mocked {
-		return h(ctx, payload)
-	}
-
 	var bodyReader io.Reader
 	if method != http.MethodGet && method != http.MethodHead && len(payload) > 0 {
 		bodyReader = bytes.NewReader(payload)
@@ -153,11 +76,45 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 	return resp.StatusCode, data, nil
 }
 
-// Handle registers a typed RPC handler on mux for ep.
+// allowedMethods tracks the methods registered per RPC path on each mux, so a request
+// with the wrong method gets a JSON 405 instead of falling through to a catch-all "/"
+// page handler (which ServeMux would otherwise prefer over its built-in 405).
+var (
+	allowedMu      sync.Mutex
+	allowedMethods = map[*http.ServeMux]map[string][]string{}
+)
+
+func registerMethod(mux *http.ServeMux, method, path string) {
+	allowedMu.Lock()
+	defer allowedMu.Unlock()
+	byPath := allowedMethods[mux]
+	if byPath == nil {
+		byPath = map[string][]string{}
+		allowedMethods[mux] = byPath
+	}
+	_, seen := byPath[path]
+	byPath[path] = append(byPath[path], method)
+	if seen {
+		return
+	}
+	// The method-less pattern is less specific than "METHOD /path", so it only sees
+	// requests whose method was not registered.
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		allowedMu.Lock()
+		allow := strings.Join(allowedMethods[mux][path], ", ")
+		allowedMu.Unlock()
+		w.Header().Set("Allow", allow)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	})
+}
+
+// Handle registers a typed RPC handler on mux for ep. Requests to ep.Path with any
+// other method get 405 with an Allow header.
 func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
 	pattern := ep.Path
 	if ep.Method != "" {
 		pattern = fmt.Sprintf("%s %s", ep.Method, ep.Path)
+		registerMethod(mux, ep.Method, ep.Path)
 	}
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		var req Req

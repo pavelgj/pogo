@@ -35,10 +35,12 @@ go install github.com/pavelgj/pogo@latest
 go run github.com/pavelgj/pogo@latest <command>
 alias pogo="go run github.com/pavelgj/pogo@latest"
 
-# Or pin per-project (Go 1.24+ tool directive):
+# Or pin per-project (Go 1.24+ tool directive; `pogo new` sets this up):
 go get -tool github.com/pavelgj/pogo
 go tool pogo <command>
 ```
+
+Every subcommand supports `-h`.
 
 (Inside a local clone of the `pogo` repository itself, use `go run . <command>`.)
 
@@ -206,15 +208,17 @@ func TestTodosPage(t *testing.T) {
 
 ## Guardrails and Common Pitfalls
 
-- **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. `pogo/wire` uses browser `JSON.parse`/`JSON.stringify` on WASM (`json:"..."` tags, embedded structs, and `encoding.TextMarshaler` work automatically). Run `pogo build --compiler tinygo --analyze` to catch accidental bloat.
+- **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. Use `pogo/wire`, which matches `encoding/json` output on both sides but uses a small pure-Go codec on WASM. Run `pogo build --compiler tinygo --analyze` to catch accidental bloat.
 - **Isolate stateful child components**: Mount child components with `ui.C(Child, props)` or `ui.C0(Child)` (not by calling `Child(c, props)` directly) so each instance gets its own hook state.
 - **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render.
 - **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
 - **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render.
-- **Key dynamic lists**: Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component) inside `ui.Map(...)`.
+- **Key dynamic lists**: `ui.Map(...)` returns a `ui.Node`, so pass it as a child (`ui.Ul(ui.Map(items, func(it Todo, _ int) ui.Node { return ui.Li(ui.Key(it.ID), ui.Text(it.Title)) }))`). Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component).
 - **Register routes on both sides**: Every route added to `srv.HandleRoute` in `cmd/server/main.go` must also be registered via `client.Register` in `cmd/client/main.go`.
 - **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.
-- **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime.
+- **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime. Don't set `"panic": "trap"` in `pogo.json` if you rely on this (trap disables `recover()` in TinyGo builds).
+- **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.
+- **Client API docs**: `app.Client` is WASM-only, so use `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`.
 
 ## Verification Checklist
 

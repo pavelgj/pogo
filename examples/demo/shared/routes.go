@@ -40,6 +40,8 @@ var (
 			return app.Head{
 				Title:       p.Item.Title + " - pogo",
 				Description: "Details for todo #" + p.Item.ID,
+				// og:* keys render as <meta property=...>; others as <meta name=...>.
+				Meta: map[string]string{"og:title": p.Item.Title},
 			}
 		})
 

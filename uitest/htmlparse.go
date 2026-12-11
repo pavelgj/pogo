@@ -3,6 +3,8 @@ package uitest
 import (
 	"html"
 	"strings"
+
+	"github.com/pavelgj/pogo/ui"
 )
 
 // parseSSRHTML parses SSR-generated HTML into memNode children under container,
@@ -34,7 +36,7 @@ func parseSSRHTML(container *memNode, src string) {
 			for len(stack) > 1 {
 				top := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
-				if top.tag == tag {
+				if strings.EqualFold(top.tag, tag) {
 					break
 				}
 			}
@@ -57,9 +59,20 @@ func parseSSRHTML(container *memNode, src string) {
 		for i < n && src[i] != '>' && src[i] != '/' && !isSpace(src[i]) {
 			i++
 		}
-		tag := strings.ToLower(src[tagStart:i])
+		parent := stack[len(stack)-1]
+		rawTag := src[tagStart:i]
+		tag := strings.ToLower(rawTag)
+		ns := ""
+		// SVG children keep their case (linearGradient, foreignObject) to match ui.SVG* tags.
+		if parent.ns == ui.SVGNamespace || tag == "svg" {
+			ns = ui.SVGNamespace
+			if tag != "svg" {
+				tag = rawTag
+			}
+		}
 		el := &memNode{
 			tag:       tag,
+			ns:        ns,
 			attrs:     make(map[string]string),
 			props:     make(map[string]any),
 			listeners: make(map[string][]listenerEntry),
@@ -127,9 +140,48 @@ func parseSSRHTML(container *memNode, src string) {
 			}
 		}
 
-		appendChild(stack[len(stack)-1], el)
-		if !selfClosing && !isVoidTag(tag) {
-			stack = append(stack, el)
+		if tag == "option" {
+			if _, sel := el.attrs["selected"]; sel {
+				markSelected(stack, el)
+			}
+		}
+
+		appendChild(parent, el)
+		if selfClosing || isVoidTag(tag) {
+			continue
+		}
+		if tag == "textarea" {
+			// RCDATA: content is text up to </textarea>, and becomes the value.
+			end := strings.Index(strings.ToLower(src[i:]), "</textarea")
+			if end < 0 {
+				end = n - i
+			}
+			txt := html.UnescapeString(src[i : i+end])
+			txt = strings.TrimPrefix(txt, "\n")
+			el.props["value"] = txt
+			if txt != "" {
+				appendChild(el, &memNode{text: txt})
+			}
+			i += end
+			if close := strings.IndexByte(src[i:], '>'); close >= 0 {
+				i += close + 1
+			}
+			continue
+		}
+		stack = append(stack, el)
+	}
+}
+
+// markSelected sets the enclosing <select>'s value from a selected <option>.
+func markSelected(stack []*memNode, opt *memNode) {
+	val, ok := opt.attrs["value"]
+	if !ok {
+		return // text-valued options are resolved after hydration via SetProp
+	}
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i].tag == "select" {
+			stack[i].props["value"] = val
+			return
 		}
 	}
 }

@@ -18,7 +18,8 @@ type pkgSize struct {
 	total int64
 }
 
-func analyzeWASM(dir, clientPkg, compiler string) error {
+func analyzeWASM(dir string, cfg Config) error {
+	clientPkg, compiler := cfg.Client, cfg.Compiler
 	if compiler != "tinygo" {
 		fmt.Println("Bundle analysis: re-run with --compiler=tinygo --analyze for per-package WASM size breakdown.")
 		return nil
@@ -27,7 +28,9 @@ func analyzeWASM(dir, clientPkg, compiler string) error {
 	tmpOut := filepath.Join(os.TempDir(), fmt.Sprintf("pogo-analyze-%d.wasm", os.Getpid()))
 	defer os.Remove(tmpOut)
 
-	cmd := exec.Command("tinygo", "build", "-target", "wasm", "-opt=z", "-panic=trap", "-size=full", "-o", tmpOut, clientPkg)
+	args := append([]string{"build", "-target", "wasm", "-opt=z"}, tinygoPanicArgs(cfg)...)
+	args = append(args, "-size=full", "-o", tmpOut, clientPkg)
+	cmd := exec.Command("tinygo", args...)
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout = &out

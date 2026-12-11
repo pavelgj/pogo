@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 )
 
@@ -13,6 +14,9 @@ func runNewCmd(args []string) error {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "-h" || a == "--help" || a == "-help":
+			fmt.Println(newUsage)
+			return nil
 		case a == "--module" || a == "-module":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--module requires a value")
@@ -38,7 +42,7 @@ func runNewCmd(args []string) error {
 		}
 	}
 	if targetDir == "" {
-		return fmt.Errorf("usage: pogo new <dir> [--module name] [--pogo-dir path]")
+		return fmt.Errorf("missing <dir>\n\n%s", newUsage)
 	}
 
 	absTarget, err := filepath.Abs(targetDir)
@@ -57,15 +61,18 @@ func runNewCmd(args []string) error {
 		mod = filepath.Base(absTarget)
 	}
 
-	var goMod string
+	// The tool directive makes `go tool pogo ...` run the CLI version pinned in go.mod.
+	goMod := fmt.Sprintf("module %s\n\ngo 1.27.0\n\ntool github.com/pavelgj/pogo\n", mod)
 	if pogoDir != "" {
 		absPogo, err := filepath.Abs(pogoDir)
 		if err != nil {
 			return err
 		}
-		goMod = fmt.Sprintf("module %s\n\ngo 1.27.0\n\nrequire github.com/pavelgj/pogo v0.0.0\n\nreplace github.com/pavelgj/pogo => %s\n", mod, absPogo)
-	} else {
-		goMod = fmt.Sprintf("module %s\n\ngo 1.27.0\n", mod)
+		goMod += fmt.Sprintf("\nrequire github.com/pavelgj/pogo v0.0.0\n\nreplace github.com/pavelgj/pogo => %s\n", absPogo)
+	} else if v := pogoVersion(); v != "" {
+		// Pin the framework to the CLI version that scaffolded the app; otherwise
+		// `go mod tidy` below resolves the latest release.
+		goMod += fmt.Sprintf("\nrequire github.com/pavelgj/pogo %s\n", v)
 	}
 
 	files := map[string]string{
@@ -201,6 +208,26 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Created new pogo app in %s\n\nNext steps:\n  cd %s\n  go run github.com/pavelgj/pogo@latest dev\n", targetDir, strings.TrimSpace(targetDir))
+	fmt.Printf("Created new pogo app in %s\n\nNext steps:\n  cd %s\n  go tool pogo dev\n", targetDir, strings.TrimSpace(targetDir))
 	return nil
+}
+
+const newUsage = `Usage: pogo new <dir> [--module name] [--pogo-dir path]
+
+  --module    Go module path (default: base name of <dir>)
+  --pogo-dir  use a local pogo checkout via a replace directive`
+
+// pogoVersion reports the module version of the running CLI when it was installed or
+// run from a published version (go run/install pkg@version). Local source builds report
+// "(devel)" or a "+dirty" VCS stamp, which can't be used in a require directive.
+func pogoVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok || bi.Main.Path != "github.com/pavelgj/pogo" {
+		return ""
+	}
+	v := bi.Main.Version
+	if v == "" || v == "(devel)" || strings.Contains(v, "+") {
+		return ""
+	}
+	return v
 }

@@ -68,7 +68,8 @@ func parseTinyGoVersion(s string) (int, int, bool) {
 	return 0, 0, false
 }
 
-func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
+func buildWASM(dir string, cfg Config, outPath string, prod bool) error {
+	clientPkg, compiler := cfg.Client, cfg.Compiler
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
@@ -89,7 +90,8 @@ func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
 		}
 		args := []string{"build", "-target", "wasm"}
 		if prod {
-			args = append(args, "-opt=z", "-no-debug", "-panic=trap")
+			args = append(args, "-opt=z", "-no-debug")
+			args = append(args, tinygoPanicArgs(cfg)...)
 		} else {
 			args = append(args, "-opt=1")
 		}
@@ -128,6 +130,16 @@ func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
 				_ = os.Remove(optOut)
 			}
 		}
+	}
+	return nil
+}
+
+// tinygoPanicArgs returns the -panic flag for prod TinyGo builds. Trap mode turns
+// every panic into a wasm `unreachable`, so recover() (and ErrorBoundary) stop
+// working; it is opt-in via pogo.json.
+func tinygoPanicArgs(cfg Config) []string {
+	if cfg.Panic == "trap" {
+		return []string{"-panic=trap"}
 	}
 	return nil
 }

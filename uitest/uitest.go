@@ -175,6 +175,13 @@ func (e *Element) Input(value string) {
 	e.dispatch("input", ui.NewEvent("input", value, e.Checked(), "", nil, nil))
 }
 
+// Change updates the element's value and dispatches a "change" event, e.g. to
+// pick an option in a <select> or commit a text field.
+func (e *Element) Change(value string) {
+	e.node.props["value"] = value
+	e.dispatch("change", ui.NewEvent("change", value, e.Checked(), "", nil, nil))
+}
+
 // Check updates a checkbox's checked state and dispatches a "change" event.
 func (e *Element) Check(checked bool) {
 	e.node.props["checked"] = checked

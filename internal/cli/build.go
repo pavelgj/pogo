@@ -61,7 +61,7 @@ func runBuildCmd(args []string) error {
 
 	// 1. Build WASM client bundle.
 	tmpWasm := filepath.Join(pogoAssetsDir, "app.tmp.wasm")
-	if err := buildWASM(absDir, cfg.Client, tmpWasm, cfg.Compiler, true); err != nil {
+	if err := buildWASM(absDir, cfg, tmpWasm, true); err != nil {
 		return err
 	}
 	wasmHash, wasmSize, err := hashFile(tmpWasm)
@@ -143,7 +143,7 @@ func runBuildCmd(args []string) error {
 	fmt.Printf("\nRun production server:\n  %s\n", serverOut)
 	if *analyze {
 		fmt.Println()
-		if err := analyzeWASM(absDir, cfg.Client, cfg.Compiler); err != nil {
+		if err := analyzeWASM(absDir, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "analyze warning: %v\n", err)
 		}
 	}
@@ -172,6 +172,10 @@ func copyHashedPublic(srcRoot, dstRoot string, assetMap map[string]string) error
 			return err
 		}
 		if err := copyFile(path, dstPath); err != nil {
+			return err
+		}
+		// Also keep the original name so hardcoded /public/... URLs keep working.
+		if err := copyFile(path, filepath.Join(dstRoot, rel)); err != nil {
 			return err
 		}
 		assetMap["/public/"+filepath.ToSlash(rel)] = "/public/" + filepath.ToSlash(hashedRel)

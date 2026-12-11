@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/pavelgj/pogo/ui"
@@ -15,10 +16,50 @@ type LayoutFunc func(c *ui.Ctx, page ui.Node) ui.Node
 type PageFunc[P any] func(c *ui.Ctx, props P) ui.Node
 
 // Head describes per-page <head> metadata rendered during SSR and synced on client navigation.
+//
+// Meta keys with an Open Graph style prefix (og:, article:, profile:, fb:) are rendered as
+// <meta property=...>; all other keys use <meta name=...>.
 type Head struct {
 	Title       string            `json:"title,omitempty"`
 	Description string            `json:"description,omitempty"`
 	Meta        map[string]string `json:"meta,omitempty"`
+}
+
+// headMetaAttr marks <meta> tags owned by pogo so client navigation can replace them
+// without touching tags the app put in the document itself.
+const headMetaAttr = "data-pogo-head"
+
+type metaTag struct {
+	Attr    string // "name" or "property"
+	Key     string
+	Content string
+}
+
+// metaTags flattens Head into the managed <meta> tags in a stable order. Shared by SSR and
+// the WASM client so both sides emit identical tags.
+func (h Head) metaTags() []metaTag {
+	var tags []metaTag
+	if h.Description != "" {
+		tags = append(tags, metaTag{Attr: "name", Key: "description", Content: h.Description})
+	}
+	keys := make([]string, 0, len(h.Meta))
+	for k := range h.Meta {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		tags = append(tags, metaTag{Attr: metaAttrName(k), Key: k, Content: h.Meta[k]})
+	}
+	return tags
+}
+
+func metaAttrName(key string) string {
+	for _, p := range []string{"og:", "article:", "profile:", "fb:"} {
+		if strings.HasPrefix(key, p) {
+			return "property"
+		}
+	}
+	return "name"
 }
 
 // RouteSpec defines a full-stack page route shared between server and WASM client.

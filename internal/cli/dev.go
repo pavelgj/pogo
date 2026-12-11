@@ -127,7 +127,7 @@ func (r *devRunner) rebuild(compileGo bool) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		wasmErr = buildWASM(r.dir, r.cfg.Client, r.wasmPath, r.cfg.Compiler, false)
+		wasmErr = buildWASM(r.dir, r.cfg, r.wasmPath, false)
 	}()
 	go func() {
 		defer wg.Done()

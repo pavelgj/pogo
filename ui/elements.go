@@ -122,24 +122,24 @@ func Class(names ...string) Item {
 	})
 }
 
-func ID(id string) Item           { return Attr("id", id) }
-func Href(url string) Item        { return Attr("href", url) }
-func Src(url string) Item         { return Attr("src", url) }
-func Alt(text string) Item        { return Attr("alt", text) }
-func Type(t string) Item          { return Attr("type", t) }
-func Name(n string) Item          { return Attr("name", n) }
-func Placeholder(p string) Item   { return Attr("placeholder", p) }
-func Title(t string) Item         { return Attr("title", t) }
-func Role(r string) Item          { return Attr("role", r) }
-func Style(css string) Item       { return Attr("style", css) }
-func Target(t string) Item        { return Attr("target", t) }
-func Rel(r string) Item           { return Attr("rel", r) }
-func Data(name, val string) Item  { return Attr("data-"+name, val) }
-func Aria(name, val string) Item  { return Attr("aria-"+name, val) }
-func Disabled(on bool) Item       { return BoolAttr("disabled", on) }
-func AutoFocus(on bool) Item      { return BoolAttr("autofocus", on) }
-func Required(on bool) Item       { return BoolAttr("required", on) }
-func Selected(on bool) Item       { return BoolAttr("selected", on) }
+func ID(id string) Item          { return Attr("id", id) }
+func Href(url string) Item       { return Attr("href", url) }
+func Src(url string) Item        { return Attr("src", url) }
+func Alt(text string) Item       { return Attr("alt", text) }
+func Type(t string) Item         { return Attr("type", t) }
+func Name(n string) Item         { return Attr("name", n) }
+func Placeholder(p string) Item  { return Attr("placeholder", p) }
+func Title(t string) Item        { return Attr("title", t) }
+func Role(r string) Item         { return Attr("role", r) }
+func Style(css string) Item      { return Attr("style", css) }
+func Target(t string) Item       { return Attr("target", t) }
+func Rel(r string) Item          { return Attr("rel", r) }
+func Data(name, val string) Item { return Attr("data-"+name, val) }
+func Aria(name, val string) Item { return Attr("aria-"+name, val) }
+func Disabled(on bool) Item      { return BoolAttr("disabled", on) }
+func AutoFocus(on bool) Item     { return BoolAttr("autofocus", on) }
+func Required(on bool) Item      { return BoolAttr("required", on) }
+func Selected(on bool) Item      { return BoolAttr("selected", on) }
 
 // Value sets both the HTML attribute (for SSR) and the live DOM property (for controlled inputs).
 func Value(v string) Item {

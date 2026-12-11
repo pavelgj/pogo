@@ -85,7 +85,7 @@ func (e Endpoint[Req, Resp]) Call(ctx context.Context, req Req) (Resp, error) {
 		return zero, fmt.Errorf("rpc: marshal request: %w", err)
 	}
 
-	status, body, err := doJSONRequest(ctx, e.Method, e.Path, payload)
+	status, body, err := sendRequest(ctx, e.Method, e.Path, payload)
 	if err != nil {
 		return zero, err
 	}

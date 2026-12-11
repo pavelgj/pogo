@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +18,10 @@ type Config struct {
 	Out      string `json:"out"`
 	Addr     string `json:"addr"`
 	Compiler string `json:"compiler"`
+	// Panic selects TinyGo's panic strategy for production builds. The default
+	// ("print") keeps recover() working, which ui.ErrorBoundary relies on.
+	// "trap" aborts on any panic but saves roughly 20-25 KB brotli.
+	Panic string `json:"panic"`
 }
 
 func loadConfig(dir string) (Config, error) {
@@ -36,6 +42,11 @@ func loadConfig(dir string) (Config, error) {
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse pogo.json: %w", err)
+	}
+	switch cfg.Panic {
+	case "", "print", "trap":
+	default:
+		return cfg, fmt.Errorf("pogo.json: panic must be \"print\" or \"trap\", got %q", cfg.Panic)
 	}
 	return cfg, nil
 }
@@ -69,6 +80,10 @@ func Main() {
 		os.Exit(2)
 	}
 
+	if errors.Is(err, flag.ErrHelp) {
+		// The flag package already printed the subcommand's usage.
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pogo %s: %v\n", cmd, err)
 		os.Exit(1)
@@ -90,6 +105,11 @@ func runTestCmd(args []string) error {
 	var pass []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if a == "-h" || a == "--help" || a == "-help" {
+			// Intercept so users see pogo's flags; `go help testflag` covers the rest.
+			fmt.Println("Usage: pogo test [--dir .] [go test args...]\n\nRuns `go test` in --dir (default ./...). See `go help testflag` for test flags.")
+			return nil
+		}
 		if a == "--dir" || a == "-dir" {
 			if i+1 >= len(args) {
 				return fmt.Errorf("--dir requires a path")

@@ -222,6 +222,53 @@ func TestSVGNamespaceAndUnsafeHTML(t *testing.T) {
 	if got := s.ByTestID("raw").Text(); got != "bold" {
 		t.Fatalf("raw text = %q, want bold", got)
 	}
+
+	h := uitest.Hydrate(node)
+	for _, tag := range []string{"svg", "path"} {
+		if ns := h.ByTag(tag).Namespace(); ns != ui.SVGNamespace {
+			t.Fatalf("hydrated %s ns = %q, want %q", tag, ns, ui.SVGNamespace)
+		}
+	}
+}
+
+func TestTextAreaAndSelectSSRAndChange(t *testing.T) {
+	comp := func(c *ui.Ctx) ui.Node {
+		role, setRole := c.UseState("eng")
+		return ui.Div(
+			ui.TextArea(ui.Data("testid", "notes"), ui.Value("\nline1\nline2 <b>")),
+			ui.Select(
+				ui.Data("testid", "role"),
+				ui.Value(role),
+				ui.OnChange(setRole),
+				ui.Option(ui.Value("pm"), ui.Text("PM")),
+				ui.Option(ui.Value("eng"), ui.Text("Engineer")),
+			),
+			ui.Span(ui.Data("testid", "out"), ui.Text(role)),
+		)
+	}
+
+	html := ui.RenderToString(ui.C0(comp))
+	for _, want := range []string{
+		`<textarea data-testid="notes">` + "\n\nline1\nline2 &lt;b&gt;</textarea>",
+		`<select data-testid="role">`,
+		`<option value="pm">PM</option><option selected value="eng">Engineer</option>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("SSR missing %q in:\n%s", want, html)
+		}
+	}
+
+	s := uitest.Hydrate(ui.C0(comp))
+	if got := s.ByTestID("notes").Value(); got != "\nline1\nline2 <b>" {
+		t.Fatalf("textarea value = %q", got)
+	}
+	if got := s.ByTestID("role").Value(); got != "eng" {
+		t.Fatalf("select value = %q, want eng", got)
+	}
+	s.ByTestID("role").Change("pm")
+	if got := s.ByTestID("out").Text(); got != "pm" {
+		t.Fatalf("after Change: out = %q, want pm", got)
+	}
 }
 
 func TestErrorBoundarySSRAndStatePanic(t *testing.T) {

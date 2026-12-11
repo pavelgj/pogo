@@ -5,7 +5,7 @@
 ### Core & Control Flow
 - `ui.Empty() ui.Node`, `ui.Text(s)`, `ui.Textf(fmt, args...)`, `ui.Fragment(nodes...)`
 - `ui.If(cond, node)`, `ui.When(cond, func() Node)`, `ui.IfItem(cond, item)`, `ui.Items(items...)`
-- `ui.Map[T](slice, func(item T, idx int) Node)`
+- `ui.Map[T](slice, func(item T, idx int) Node) Node` (returns a fragment, so pass it as a child: `ui.Ul(ui.Map(items, func(it Todo, _ int) ui.Node { return ui.Li(ui.Key(it.ID), ui.Text(it.Title)) }))`)
 - `ui.Key(k)` (item inside element), `ui.Keyed(k, node)` (wraps any node/component)
 - `ui.C(fn, props)`, `ui.C0(fn)`, `ui.Define[P](name, fn)` (reflection-free component handle with `.Render(props)`)
 - `ui.NewContext[T](defaultVal)` -> `ctx.Provide(val, children...)` -> `c.UseContext(ctx)`
@@ -35,13 +35,29 @@
 ## `github.com/pavelgj/pogo/app`
 
 - `app.DefineRoute(pattern, title, viewFn)` -> `RouteSpec[P]` (supports `:param` segments)
-- `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`)
+- `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`). `Meta` keys prefixed `og:`, `article:`, `profile:`, `fb:` render as `<meta property=...>`, others as `<meta name=...>`; client navigation replaces them.
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
 - `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`
 - `app.DefineAppData[T]()` -> `AppDataSpec[T]` (`.Provide(val, children...)`), `app.UseAppData(c, spec)`
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
 - Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
 - Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(route)`, `client.Hydrate("#app")`
+- Client docs only show up under the WASM build: `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`
+
+```go
+// Shared by ServerConfig and the client setters:
+NotFoundView func(c *ui.Ctx, path string) ui.Node
+ErrorView    func(c *ui.Ctx, status int, msg string) ui.Node
+
+// Standard net/http middleware:
+srv.Use(func(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+	})
+})
+```
+
+- Static files: `/public/<file>` serves the original with `Cache-Control: no-cache`. Prod builds also emit content-hashed copies served as `immutable`; reach them through `ServerConfig.Stylesheets` (rewritten automatically) rather than hardcoding hashed names.
 
 ## `github.com/pavelgj/pogo/rpc` & `wire`
 
@@ -51,14 +67,16 @@
 - `rpc.StatusError(status, msg)` / `*rpc.HTTPError` (`Status`, `Message`)
 - `rpc.ResponseWriter(ctx)`, `rpc.SetCookie(ctx, cookie)`, `rpc.SetHeader(ctx, k, v)`
 - `rpc.SetHeaderProvider(func() map[string]string)` (attaches custom headers on both RPC and `/_pogo/data` calls)
-- `rpc.Mock(t, ep, handler)` (pure-Go test mock; runs mocked `UseMutation` synchronously)
-- `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`
+- `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
+- `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
+- `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`).
 
 ## `github.com/pavelgj/pogo/uitest`
 
 - `uitest.Mount(node)` / `uitest.Hydrate(node)` -> `*Screen`
 - `*Screen`: `.Update(node)`, `.Unmount()`, `.Flush()`, `.Text()`, `.HTML()`, `.ByTestID(id)`, `.QueryByTestID(id)`, `.ByTag(tag)`, `.AllByTag(tag)`, `.ByText(substr)`
-- `*Element`: `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)`, `.Check(bool)`, `.Submit()`, `.KeyDown(key)`
+- `*Element`: `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`
+- SSR of `ui.TextArea(ui.Value(v))` and `ui.Select(ui.Value(v), ...)` renders the textarea content and the `selected` option, so hydrated screens see the same values.
 
 ## CLI Config (`pogo.json` & Environment Variables)
 
@@ -69,8 +87,11 @@
   "public": "./public",
   "out": "./dist",
   "addr": ":3000",
-  "compiler": "go"
+  "compiler": "go",
+  "panic": "print"
 }
 ```
+
+`panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
 
 Server environment overrides: `POGO_ADDR`, `POGO_PUBLIC_DIR`, `POGO_DIST_DIR`, `POGO_DEV=1`.

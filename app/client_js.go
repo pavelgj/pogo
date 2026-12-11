@@ -232,7 +232,12 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			c.navErrMsg = err.Error()
 			c.current.Path = targetPath
 			c.current.RawQuery = rawQuery
+			errStatus := c.navErr
 			c.mu.Unlock()
+			// Keep the address bar in sync with the error view, so reload and back/forward
+			// behave like a full page load of the failing URL would.
+			c.updateHistory(mode, fullTarget)
+			applyHead(PageData{Head: Head{Title: errorTitle(errStatus)}})
 			if c.rt != nil {
 				c.rt.Update(c.buildTree())
 			}
@@ -263,14 +268,7 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 		c.navErrMsg = ""
 		c.mu.Unlock()
 
-		nextFull := formatFullURL(next.Path, next.RawQuery)
-		switch mode {
-		case navPush:
-			js.Global().Get("history").Call("pushState", js.Null(), "", nextFull)
-		case navReplace:
-			js.Global().Get("history").Call("replaceState", js.Null(), "", nextFull)
-		}
-
+		c.updateHistory(mode, formatFullURL(next.Path, next.RawQuery))
 		applyHead(next)
 		if c.rt != nil {
 			c.rt.Update(c.buildTree())
@@ -278,6 +276,29 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 	}()
 }
 
+// updateHistory records url in the session history. Pop and reload navigations already
+// sit on the right entry, so they leave history alone.
+func (c *Client) updateHistory(mode navMode, url string) {
+	switch mode {
+	case navPush:
+		js.Global().Get("history").Call("pushState", js.Null(), "", url)
+	case navReplace:
+		js.Global().Get("history").Call("replaceState", js.Null(), "", url)
+	}
+}
+
+func errorTitle(status int) string {
+	switch status {
+	case 404:
+		return "404 - Not Found"
+	case 500:
+		return "500 - Internal Server Error"
+	}
+	return fmt.Sprintf("%d - Error", status)
+}
+
+// applyHead syncs <title> and the pogo-managed <meta> tags with pd. Managed tags from the
+// previous page are removed first, so tags never leak across navigations.
 func applyHead(pd PageData) {
 	doc := js.Global().Get("document")
 	title := pd.Head.Title
@@ -287,14 +308,17 @@ func applyHead(pd PageData) {
 	if title != "" {
 		doc.Set("title", title)
 	}
-	if pd.Head.Description != "" {
-		meta := doc.Call("querySelector", `meta[name="description"]`)
-		if meta.IsNull() || meta.IsUndefined() {
-			meta = doc.Call("createElement", "meta")
-			meta.Call("setAttribute", "name", "description")
-			doc.Get("head").Call("appendChild", meta)
-		}
-		meta.Call("setAttribute", "content", pd.Head.Description)
+	head := doc.Get("head")
+	stale := doc.Call("querySelectorAll", "meta["+headMetaAttr+"]")
+	for i := stale.Length() - 1; i >= 0; i-- {
+		stale.Index(i).Call("remove")
+	}
+	for _, t := range pd.Head.metaTags() {
+		meta := doc.Call("createElement", "meta")
+		meta.Call("setAttribute", t.Attr, t.Key)
+		meta.Call("setAttribute", "content", t.Content)
+		meta.Call("setAttribute", headMetaAttr, "")
+		head.Call("appendChild", meta)
 	}
 }
 

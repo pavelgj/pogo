@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/pavelgj/pogo/rpc"
@@ -417,18 +416,8 @@ func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
 	buf.WriteString("  <meta charset=\"utf-8\">\n")
 	buf.WriteString("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
 	buf.WriteString("  <title>" + html.EscapeString(head.Title) + "</title>\n")
-	if head.Description != "" {
-		buf.WriteString(`  <meta name="description" content="` + html.EscapeString(head.Description) + `">` + "\n")
-	}
-	if len(head.Meta) > 0 {
-		keys := make([]string, 0, len(head.Meta))
-		for k := range head.Meta {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			buf.WriteString(`  <meta name="` + html.EscapeString(k) + `" content="` + html.EscapeString(head.Meta[k]) + `">` + "\n")
-		}
+	for _, t := range head.metaTags() {
+		buf.WriteString(`  <meta ` + t.Attr + `="` + html.EscapeString(t.Key) + `" content="` + html.EscapeString(t.Content) + `" ` + headMetaAttr + `>` + "\n")
 	}
 	for _, css := range s.cfg.Stylesheets {
 		resolved := css
@@ -464,6 +453,9 @@ func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
 	return buf.Bytes()
 }
 
+// publicHandler serves /public/*. Production builds ship each file twice: the
+// content-hashed copy (from manifest.AssetMap, cached forever) and the original
+// name (for URLs hardcoded in components or CSS, revalidated on each use).
 func (s *Server) publicHandler() http.Handler {
 	dir := s.cfg.PublicDir
 	if !s.cfg.DevMode && s.cfg.DistDir != "" {
@@ -472,7 +464,19 @@ func (s *Server) publicHandler() http.Handler {
 			dir = distPub
 		}
 	}
-	return http.StripPrefix("/public/", http.FileServer(http.Dir(dir)))
+	files := http.StripPrefix("/public/", http.FileServer(http.Dir(dir)))
+	hashed := make(map[string]bool, len(s.manifest.AssetMap))
+	for _, h := range s.manifest.AssetMap {
+		hashed[h] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hashed[r.URL.Path] {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleDistAsset(w http.ResponseWriter, r *http.Request) {

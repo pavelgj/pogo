@@ -40,7 +40,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 - `ui`: Typed HTML & SVG VDOM builders, stateful components, Go 1.27 generic hook methods (`c.UseState`, `c.UseStateFunc`, `c.UseMemo`, `c.UseRef`, `c.UseDOMRef`, `c.UseEffect`, `c.UseContext`), `ErrorBoundary`, `UnsafeHTML`, LIS keyed reconciler, SSR HTML renderer, and delegated `js/wasm` DOM host.
 - `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), custom 404/error views, SSR server, and WASM hydrator.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
-- `wire`: Thin JSON codec using `encoding/json` on native Go and browser `JSON.parse`/`JSON.stringify` on WASM (keeping TinyGo bundles small while honoring `json:"..."` tags, embedded structs, and `encoding.TextMarshaler`).
+- `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
 - `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, and `--analyze` TinyGo bundle profiling.
 

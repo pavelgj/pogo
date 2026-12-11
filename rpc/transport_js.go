@@ -83,10 +83,6 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 	}
 }
 
-func shouldRunSync(method, path string) bool {
-	return false
-}
-
 func jsErrMsg(args []js.Value) string {
 	if len(args) == 0 {
 		return "fetch failed"
