@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"goui/app"
-	"goui/rpc"
-	"goui/ui"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/rpc"
+	"github.com/pavelgj/pogo/ui"
 )
 
 func TestMatchPattern(t *testing.T) {
@@ -60,7 +60,7 @@ func TestServerSSRDataAndRPC(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Test SSR HTML output + embedded __GOUI_DATA__.
+	// 1. Test SSR HTML output + embedded __POGO_DATA__.
 	resp, err := http.Get(ts.URL + "/items/99")
 	if err != nil {
 		t.Fatal(err)
@@ -71,12 +71,12 @@ func TestServerSSRDataAndRPC(t *testing.T) {
 	if !strings.Contains(html, "<main><div><h1>99:Widget</h1></div></main>") {
 		t.Fatalf("unexpected SSR HTML: %s", html)
 	}
-	if !strings.Contains(html, `id="__GOUI_DATA__"`) {
-		t.Fatalf("missing __GOUI_DATA__ script tag")
+	if !strings.Contains(html, `id="__POGO_DATA__"`) {
+		t.Fatalf("missing __POGO_DATA__ script tag")
 	}
 
-	// 2. Test /_goui/data endpoint for client-side navigation.
-	dataResp, err := http.Get(ts.URL + "/_goui/data?path=/items/7")
+	// 2. Test /_pogo/data endpoint for client-side navigation.
+	dataResp, err := http.Get(ts.URL + "/_pogo/data?path=/items/7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +169,8 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 		t.Fatalf("missing query param in SSR: %s", body)
 	}
 
-	// Query propagated through /_goui/data.
-	dataResp, err := http.Get(ts.URL + "/_goui/data?path=" + url.QueryEscape("/items/42?filter=done"))
+	// Query propagated through /_pogo/data.
+	dataResp, err := http.Get(ts.URL + "/_pogo/data?path=" + url.QueryEscape("/items/42?filter=done"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,10 +178,10 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 	_ = json.NewDecoder(dataResp.Body).Decode(&pd)
 	dataResp.Body.Close()
 	if pd.RawQuery != "filter=done" || pd.Head.Title != "Item 42" {
-		t.Fatalf("unexpected /_goui/data response: %+v", pd)
+		t.Fatalf("unexpected /_pogo/data response: %+v", pd)
 	}
 
-	// Redirect on SSR (don't follow redirects) + on /_goui/data.
+	// Redirect on SSR (don't follow redirects) + on /_pogo/data.
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	redirResp, err := noFollow.Get(ts.URL + "/secret")
 	if err != nil {
@@ -192,7 +192,7 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 		t.Fatalf("expected 302 -> /login, got %d -> %q", redirResp.StatusCode, redirResp.Header.Get("Location"))
 	}
 
-	dataRedir, err := http.Get(ts.URL + "/_goui/data?path=/secret")
+	dataRedir, err := http.Get(ts.URL + "/_pogo/data?path=/secret")
 	if err != nil {
 		t.Fatal(err)
 	}

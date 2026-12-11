@@ -3,9 +3,9 @@ package shared
 import (
 	"strings"
 
-	"goui/app"
-	"goui/rpc"
-	"goui/ui"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/rpc"
+	"github.com/pavelgj/pogo/ui"
 )
 
 type todoFilter string

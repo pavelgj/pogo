@@ -3,7 +3,7 @@ package rpc
 import (
 	"context"
 
-	"goui/ui"
+	"github.com/pavelgj/pogo/ui"
 )
 
 // Mutation tracks the pending/error state of a typed RPC endpoint inside a component.

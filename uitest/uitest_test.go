@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"goui/ui"
-	"goui/uitest"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/uitest"
 )
 
 func TestHooksAndBatching(t *testing.T) {
@@ -151,13 +151,13 @@ func TestControlledInputAndForm(t *testing.T) {
 	}
 
 	s := uitest.Hydrate(ui.C0(comp))
-	s.ByTestID("input").Input("hello goui")
-	if got := s.ByTestID("input").Value(); got != "hello goui" {
-		t.Fatalf("input value = %q, want hello goui", got)
+	s.ByTestID("input").Input("hello pogo")
+	if got := s.ByTestID("input").Value(); got != "hello pogo" {
+		t.Fatalf("input value = %q, want hello pogo", got)
 	}
 	s.ByTestID("form").Submit()
-	if got := s.ByTestID("out").Text(); got != "hello goui" {
-		t.Fatalf("submitted = %q, want hello goui", got)
+	if got := s.ByTestID("out").Text(); got != "hello pogo" {
+		t.Fatalf("submitted = %q, want hello pogo", got)
 	}
 	if got := s.ByTestID("input").Value(); got != "" {
 		t.Fatalf("expected input cleared after submit, got %q", got)

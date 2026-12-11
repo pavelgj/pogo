@@ -1,4 +1,4 @@
-# goui
+# pogo
 
 A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods and TinyGo 0.42+ production WASM bundles.
 
@@ -6,7 +6,7 @@ A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node
 
 - **Go 1.27+** (required for generic methods like `c.UseState(...)` and `srv.HandleRoute(...)`)
 - **TinyGo 0.42+** (optional, recommended for production WASM builds)
-- **Binaryen `wasm-opt`** and **`brotli`** (optional, auto-detected by `goui build`)
+- **Binaryen `wasm-opt`** and **`brotli`** (optional, auto-detected by `pogo build`)
 
 ## Packages
 
@@ -15,39 +15,45 @@ A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: Thin JSON codec using `encoding/json` on native Go and browser `JSON.parse`/`JSON.stringify` on WASM (keeping TinyGo bundles small while honoring `json:"..."` tags, embedded structs, and `encoding.TextMarshaler`).
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
-- `cmd/goui`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, and `--analyze` TinyGo bundle profiling.
+- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
+
+Install the CLI (or run directly from a clone via `go run ./cmd/pogo`):
+
+```bash
+go install github.com/pavelgj/pogo/cmd/pogo@latest
+```
 
 Run all pure-Go unit, component, hydration, and mocked-RPC tests:
 
 ```bash
-go run ./cmd/goui test -v ./...
+go run ./cmd/pogo test -v ./...
 ```
 
 Start the dev server (uses standard Go for ~170ms warm WASM rebuilds):
 
 ```bash
-go run ./cmd/goui dev --dir ./examples/demo
+go run ./cmd/pogo dev --dir ./examples/demo
 # open http://localhost:3000
 ```
 
 Build an optimized production bundle with TinyGo and inspect package sizes:
 
 ```bash
-go run ./cmd/goui build --dir ./examples/demo --compiler tinygo --analyze
+go run ./cmd/pogo build --dir ./examples/demo --compiler tinygo --analyze
 ./examples/demo/dist/server
 ```
 
 Scaffold a new project:
 
 ```bash
-go run ./cmd/goui new ./my-app --goui-dir .
+go run ./cmd/pogo new ./my-app --pogo-dir .
 ```
 
-## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs goui)
+## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)
 
-| Metric | React 19 + Vite | goui (TinyGo 0.45) | goui (Go 1.27) |
+| Metric | React 19 + Vite | pogo (TinyGo 0.45) | pogo (Go 1.27) |
 |---|---:|---:|---:|
 | 3-page demo client bundle (Brotli, incl. `wasm_exec.js`) | 59.9 KB | ~110 KB | ~680 KB |
 | Warm dev 1-file rebuild | 0.66 s | 2.95 s | 0.17 s |
@@ -58,3 +64,7 @@ go run ./cmd/goui new ./my-app --goui-dir .
 | Chrome: swap 2 rows (1,000, keyed) | 20.9 ms | 12.9 ms | 18.0 ms |
 | Chrome: remove 1 row (from 1,000) | 17.2 ms | 17.9 ms | 17.4 ms |
 | Chrome: 100 rapid counter clicks | 17.6 ms | 14.6 ms | 15.7 ms |
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

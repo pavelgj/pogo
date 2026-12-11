@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"goui/ui"
-	"goui/uitest"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/uitest"
 )
 
 func TestCounterComponent(t *testing.T) {

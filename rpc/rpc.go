@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"goui/wire"
+	"github.com/pavelgj/pogo/wire"
 )
 
 // Endpoint describes a typed JSON RPC endpoint shared between server and client.

@@ -1,7 +1,7 @@
 package shared
 
 import (
-	"goui/ui"
+	"github.com/pavelgj/pogo/ui"
 )
 
 func HomePage(c *ui.Ctx, props HomeProps) ui.Node {

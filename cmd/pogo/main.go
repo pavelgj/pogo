@@ -27,7 +27,7 @@ func loadConfig(dir string) (Config, error) {
 		Addr:     ":3000",
 		Compiler: "go",
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "goui.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "pogo.json"))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return cfg, nil
@@ -35,7 +35,7 @@ func loadConfig(dir string) (Config, error) {
 		return cfg, err
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse goui.json: %w", err)
+		return cfg, fmt.Errorf("parse pogo.json: %w", err)
 	}
 	return cfg, nil
 }
@@ -69,19 +69,19 @@ func main() {
 	}
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "goui %s: %v\n", cmd, err)
+		fmt.Fprintf(os.Stderr, "pogo %s: %v\n", cmd, err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Println(`goui - 100% Go full-stack framework CLI
+	fmt.Println(`pogo - 100% Go full-stack framework CLI
 
 Usage:
-  goui new   <dir> [--module name] [--goui-dir path]
-  goui dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
-  goui build [--dir .] [--out ./dist] [--compiler go|tinygo] [--analyze]
-  goui test  [--dir .] [go test args...]`)
+  pogo new   <dir> [--module name] [--pogo-dir path]
+  pogo dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
+  pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--analyze]
+  pogo test  [--dir .] [go test args...]`)
 }
 
 func runTestCmd(args []string) error {

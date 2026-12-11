@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"goui/wire"
+	"github.com/pavelgj/pogo/wire"
 )
 
 type embeddedMeta struct {

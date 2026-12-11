@@ -16,9 +16,9 @@ import (
 	"sort"
 	"strings"
 
-	"goui/rpc"
-	"goui/ui"
-	"goui/wire"
+	"github.com/pavelgj/pogo/rpc"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/wire"
 )
 
 // ServerConfig configures the full-stack SSR and API HTTP server.
@@ -47,7 +47,7 @@ type serverRoute struct {
 	load    func(ctx context.Context, r *http.Request) (propsJSON wire.RawMessage, head Head, node ui.Node, err error)
 }
 
-// Server serves SSR HTML pages, /_goui/data navigation payloads, typed RPC endpoints,
+// Server serves SSR HTML pages, /_pogo/data navigation payloads, typed RPC endpoints,
 // and static/WASM assets.
 type Server struct {
 	cfg         ServerConfig
@@ -57,19 +57,19 @@ type Server struct {
 	manifest    Manifest
 }
 
-// NewServer creates a Server with sensible defaults read from GOUI_* environment variables.
+// NewServer creates a Server with sensible defaults read from POGO_* environment variables.
 func NewServer(cfg ServerConfig) *Server {
 	if cfg.Addr == "" {
-		cfg.Addr = envOr("GOUI_ADDR", ":3000")
+		cfg.Addr = envOr("POGO_ADDR", ":3000")
 	}
 	if cfg.PublicDir == "" {
-		cfg.PublicDir = envOr("GOUI_PUBLIC_DIR", "./public")
+		cfg.PublicDir = envOr("POGO_PUBLIC_DIR", "./public")
 	}
 	if cfg.DistDir == "" {
-		cfg.DistDir = os.Getenv("GOUI_DIST_DIR")
+		cfg.DistDir = os.Getenv("POGO_DIST_DIR")
 	}
 	if !cfg.DevMode {
-		cfg.DevMode = os.Getenv("GOUI_DEV") == "1"
+		cfg.DevMode = os.Getenv("POGO_DEV") == "1"
 	}
 	if !cfg.DevMode && cfg.DistDir == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -84,8 +84,8 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg: cfg,
 		mux: http.NewServeMux(),
 		manifest: Manifest{
-			WasmPath:     "/_goui/app.wasm",
-			WasmExecPath: "/_goui/wasm_exec.js",
+			WasmPath:     "/_pogo/app.wasm",
+			WasmExecPath: "/_pogo/wasm_exec.js",
 		},
 	}
 
@@ -95,9 +95,9 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
-	s.mux.HandleFunc("GET /_goui/data", s.handleRouteData)
+	s.mux.HandleFunc("GET /_pogo/data", s.handleRouteData)
 	if !cfg.DevMode && cfg.DistDir != "" {
-		s.mux.HandleFunc("GET /_goui/", s.handleDistAsset)
+		s.mux.HandleFunc("GET /_pogo/", s.handleDistAsset)
 	}
 	s.mux.Handle("/public/", s.publicHandler())
 	s.mux.HandleFunc("/", s.handlePage)
@@ -162,7 +162,7 @@ func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(co
 
 // ListenAndServe starts the HTTP server on ServerConfig.Addr.
 func (s *Server) ListenAndServe() error {
-	log.Printf("goui server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
+	log.Printf("pogo server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
 	return http.ListenAndServe(s.cfg.Addr, s.Handler())
 }
 
@@ -359,7 +359,7 @@ func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
 	buf.WriteString(`<div id="app">`)
 	buf.WriteString(ssrHTML)
 	buf.WriteString("</div>\n")
-	buf.WriteString(`<script id="__GOUI_DATA__" type="application/json">`)
+	buf.WriteString(`<script id="__POGO_DATA__" type="application/json">`)
 	buf.WriteString(safeJSON)
 	buf.WriteString("</script>\n")
 	buf.WriteString(`<script src="` + html.EscapeString(s.manifest.WasmExecPath) + `"></script>` + "\n")
@@ -371,7 +371,7 @@ func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
     ? WebAssembly.instantiateStreaming(fetch(wasmURL), go.importObject)
         .catch(() => fetch(wasmURL).then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b, go.importObject)))
     : fetch(wasmURL).then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b, go.importObject));
-  boot.then(res => go.run(res.instance)).catch(err => console.error("goui wasm boot failed:", err));
+  boot.then(res => go.run(res.instance)).catch(err => console.error("pogo wasm boot failed:", err));
 })();
 </script>
 `)
@@ -394,12 +394,12 @@ func (s *Server) publicHandler() http.Handler {
 }
 
 func (s *Server) handleDistAsset(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/_goui/")
+	name := strings.TrimPrefix(r.URL.Path, "/_pogo/")
 	if name == "" || strings.Contains(name, "..") || strings.Contains(name, "/") {
 		http.NotFound(w, r)
 		return
 	}
-	fullPath := filepath.Join(s.cfg.DistDir, "_goui", name)
+	fullPath := filepath.Join(s.cfg.DistDir, "_pogo", name)
 	if strings.HasSuffix(name, ".wasm") {
 		w.Header().Set("Content-Type", "application/wasm")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -437,16 +437,16 @@ func envOr(key, fallback string) string {
 
 const devLiveReloadScript = `<script>
 (function() {
-  const es = new EventSource("/_goui/events");
+  const es = new EventSource("/_pogo/events");
   let overlay = null;
   function showError(msg) {
     if (!overlay) {
       overlay = document.createElement("pre");
-      overlay.id = "__goui_err_overlay";
+      overlay.id = "__pogo_err_overlay";
       overlay.style.cssText = "position:fixed;inset:0;margin:0;padding:24px;background:rgba(15,17,21,0.96);color:#f87171;font:14px/1.5 ui-monospace,SFMono-Regular,monospace;overflow:auto;z-index:99999;white-space:pre-wrap;";
       document.body.appendChild(overlay);
     }
-    overlay.textContent = "goui build error:\n\n" + msg;
+    overlay.textContent = "pogo build error:\n\n" + msg;
   }
   es.addEventListener("reload", function() {
     window.location.reload();

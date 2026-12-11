@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"goui/ui"
+	"github.com/pavelgj/pogo/ui"
 )
 
 // Screen wraps a mounted or hydrated in-memory DOM tree for pure-Go component tests.

@@ -1,15 +1,15 @@
 package shared
 
 import (
-	"goui/app"
-	"goui/ui"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/ui"
 )
 
 func AboutPage(c *ui.Ctx, props AboutProps) ui.Node {
 	router := app.UseRouter(c)
 
 	return ui.Section(ui.Class("stack"),
-		ui.H1(ui.Text("About goui")),
+		ui.H1(ui.Text("About pogo")),
 		ui.P(ui.Text("Every line of this app, server and client, is written in Go.")),
 		ui.Div(ui.Class("card"),
 			ui.P(ui.Textf("Server runtime: %s", props.GoVersion)),

@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"goui/app"
+	"github.com/pavelgj/pogo/app"
 )
 
 func runBuildCmd(args []string) error {
 	fsFlags := flag.NewFlagSet("build", flag.ContinueOnError)
 	dir := fsFlags.String("dir", ".", "project directory")
-	outOverride := fsFlags.String("out", "", "output directory (overrides goui.json)")
+	outOverride := fsFlags.String("out", "", "output directory (overrides pogo.json)")
 	compilerOverride := fsFlags.String("compiler", "", "wasm compiler: go or tinygo")
 	analyze := fsFlags.Bool("analyze", false, "print per-package WASM size breakdown (TinyGo)")
 	if err := fsFlags.Parse(args); err != nil {
@@ -54,13 +54,13 @@ func runBuildCmd(args []string) error {
 	if err := os.RemoveAll(outDir); err != nil {
 		return err
 	}
-	gouiAssetsDir := filepath.Join(outDir, "_goui")
-	if err := os.MkdirAll(gouiAssetsDir, 0o755); err != nil {
+	pogoAssetsDir := filepath.Join(outDir, "_pogo")
+	if err := os.MkdirAll(pogoAssetsDir, 0o755); err != nil {
 		return err
 	}
 
 	// 1. Build WASM client bundle.
-	tmpWasm := filepath.Join(gouiAssetsDir, "app.tmp.wasm")
+	tmpWasm := filepath.Join(pogoAssetsDir, "app.tmp.wasm")
 	if err := buildWASM(absDir, cfg.Client, tmpWasm, cfg.Compiler, true); err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func runBuildCmd(args []string) error {
 		return err
 	}
 	wasmFilename := fmt.Sprintf("app.%s.wasm", wasmHash)
-	wasmFinal := filepath.Join(gouiAssetsDir, wasmFilename)
+	wasmFinal := filepath.Join(pogoAssetsDir, wasmFilename)
 	if err := os.Rename(tmpWasm, wasmFinal); err != nil {
 		return err
 	}
@@ -89,14 +89,14 @@ func runBuildCmd(args []string) error {
 		return err
 	}
 	execFilename := fmt.Sprintf("wasm_exec.%s.js", execHash)
-	if err := copyFile(wasmExecSrc, filepath.Join(gouiAssetsDir, execFilename)); err != nil {
+	if err := copyFile(wasmExecSrc, filepath.Join(pogoAssetsDir, execFilename)); err != nil {
 		return err
 	}
 
 	// 3. Copy and content-hash public assets.
 	manifest := app.Manifest{
-		WasmPath:     "/_goui/" + wasmFilename,
-		WasmExecPath: "/_goui/" + execFilename,
+		WasmPath:     "/_pogo/" + wasmFilename,
+		WasmExecPath: "/_pogo/" + execFilename,
 		AssetMap:     make(map[string]string),
 	}
 	pubSrc := cfg.Public
@@ -129,13 +129,13 @@ func runBuildCmd(args []string) error {
 		return err
 	}
 
-	fmt.Printf("goui build complete in %s (compiler=%s)\n\n", time.Since(start).Round(time.Millisecond), cfg.Compiler)
+	fmt.Printf("pogo build complete in %s (compiler=%s)\n\n", time.Since(start).Round(time.Millisecond), cfg.Compiler)
 	if wasmBrSize > 0 {
-		fmt.Printf("  %-34s %10s  (gzip: %s, brotli: %s)\n", "_goui/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize), formatBytes(wasmBrSize))
+		fmt.Printf("  %-34s %10s  (gzip: %s, brotli: %s)\n", "_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize), formatBytes(wasmBrSize))
 	} else {
-		fmt.Printf("  %-34s %10s  (gzip: %s)\n", "_goui/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
+		fmt.Printf("  %-34s %10s  (gzip: %s)\n", "_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
 	}
-	fmt.Printf("  %-34s %10s\n", "_goui/"+execFilename, formatBytes(execSize))
+	fmt.Printf("  %-34s %10s\n", "_pogo/"+execFilename, formatBytes(execSize))
 	fmt.Printf("  %-34s %10s\n", "server", formatBytes(serverInfo.Size()))
 	for orig, hashed := range manifest.AssetMap {
 		fmt.Printf("  %-34s -> %s\n", orig, hashed)

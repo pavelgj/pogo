@@ -1,8 +1,8 @@
 package shared
 
 import (
-	"goui/app"
-	"goui/rpc"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/rpc"
 )
 
 // Domain types shared directly between Go server and Go WASM client.
@@ -32,18 +32,18 @@ type AboutProps struct {
 
 // Page routes shared between SSR server and client-side router.
 var (
-	HomeRoute  = app.DefineRoute("/", "Home - goui", HomePage)
-	TodosRoute = app.DefineRoute("/todos", "Todos - goui", TodosPage)
+	HomeRoute  = app.DefineRoute("/", "Home - pogo", HomePage)
+	TodosRoute = app.DefineRoute("/todos", "Todos - pogo", TodosPage)
 
-	TodoDetailRoute = app.DefineRoute("/todos/:id", "Todo - goui", TodoDetailPage).
+	TodoDetailRoute = app.DefineRoute("/todos/:id", "Todo - pogo", TodoDetailPage).
 			WithHead(func(p TodoDetailProps) app.Head {
 			return app.Head{
-				Title:       p.Item.Title + " - goui",
+				Title:       p.Item.Title + " - pogo",
 				Description: "Details for todo #" + p.Item.ID,
 			}
 		})
 
-	AboutRoute = app.DefineRoute("/about", "About - goui", AboutPage)
+	AboutRoute = app.DefineRoute("/about", "About - pogo", AboutPage)
 )
 
 // Typed RPC endpoints shared between server handlers and client fetch calls.

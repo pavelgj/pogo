@@ -8,7 +8,7 @@ import (
 	"syscall/js"
 )
 
-const delegatedIDProp = "__goui_id"
+const delegatedIDProp = "__pogo_id"
 
 // BrowserHost implements Host on top of the browser DOM via syscall/js.
 // Bubbling events (click, input, change, keydown, submit) use document-level

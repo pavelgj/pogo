@@ -8,7 +8,7 @@ import (
 )
 
 func runNewCmd(args []string) error {
-	var targetDir, modName, gouiDir string
+	var targetDir, modName, pogoDir string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -20,14 +20,14 @@ func runNewCmd(args []string) error {
 			i++
 		case strings.HasPrefix(a, "--module="):
 			modName = strings.TrimPrefix(a, "--module=")
-		case a == "--goui-dir" || a == "-goui-dir":
+		case a == "--pogo-dir" || a == "-pogo-dir":
 			if i+1 >= len(args) {
-				return fmt.Errorf("--goui-dir requires a path")
+				return fmt.Errorf("--pogo-dir requires a path")
 			}
-			gouiDir = args[i+1]
+			pogoDir = args[i+1]
 			i++
-		case strings.HasPrefix(a, "--goui-dir="):
-			gouiDir = strings.TrimPrefix(a, "--goui-dir=")
+		case strings.HasPrefix(a, "--pogo-dir="):
+			pogoDir = strings.TrimPrefix(a, "--pogo-dir=")
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown flag %q", a)
 		case targetDir == "":
@@ -37,7 +37,7 @@ func runNewCmd(args []string) error {
 		}
 	}
 	if targetDir == "" {
-		return fmt.Errorf("usage: goui new <dir> [--module name] [--goui-dir path]")
+		return fmt.Errorf("usage: pogo new <dir> [--module name] [--pogo-dir path]")
 	}
 
 	absTarget, err := filepath.Abs(targetDir)
@@ -57,17 +57,17 @@ func runNewCmd(args []string) error {
 	}
 
 	replaceLine := ""
-	if gouiDir != "" {
-		absGoui, err := filepath.Abs(gouiDir)
+	if pogoDir != "" {
+		absPogo, err := filepath.Abs(pogoDir)
 		if err != nil {
 			return err
 		}
-		replaceLine = fmt.Sprintf("\nreplace goui => %s\n", absGoui)
+		replaceLine = fmt.Sprintf("\nreplace github.com/pavelgj/pogo => %s\n", absPogo)
 	}
 
 	files := map[string]string{
-		"go.mod": fmt.Sprintf("module %s\n\ngo 1.27.0\n\nrequire goui v0.0.0\n%s", mod, replaceLine),
-		"goui.json": `{
+		"go.mod": fmt.Sprintf("module %s\n\ngo 1.27.0\n\nrequire github.com/pavelgj/pogo v0.0.0\n%s", mod, replaceLine),
+		"pogo.json": `{
   "server": "./cmd/server",
   "client": "./cmd/client",
   "public": "./public",
@@ -76,7 +76,7 @@ func runNewCmd(args []string) error {
   "compiler": "go"
 }
 `,
-		".gitignore": "dist/\n.goui/\n*.wasm\n*.wasm.gz\n*.wasm.br\n",
+		".gitignore": "dist/\n.pogo/\n*.wasm\n*.wasm.gz\n*.wasm.br\n",
 		"public/styles.css": `:root {
   --bg: #0f1115;
   --surface: #171a21;
@@ -92,7 +92,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 `,
 		"shared/routes.go": `package shared
 
-import "goui/app"
+import "github.com/pavelgj/pogo/app"
 
 type HomeProps struct {
 	Greeting string ` + "`json:\"greeting\"`" + `
@@ -102,7 +102,7 @@ var HomeRoute = app.DefineRoute("/", "Home", HomePage)
 `,
 		"shared/home.go": `package shared
 
-import "goui/ui"
+import "github.com/pavelgj/pogo/ui"
 
 func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 	return ui.Main(ui.Class("shell"), page)
@@ -128,8 +128,8 @@ import (
 	"strings"
 	"testing"
 
-	"goui/ui"
-	"goui/uitest"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/uitest"
 )
 
 func TestHomePage(t *testing.T) {
@@ -148,7 +148,7 @@ import (
 	"net/http"
 
 	"%s/shared"
-	"goui/app"
+	"github.com/pavelgj/pogo/app"
 )
 
 func main() {
@@ -157,7 +157,7 @@ func main() {
 		Stylesheets: []string{"/public/styles.css"},
 	})
 	srv.HandleRoute(shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
-		return shared.HomeProps{Greeting: "Welcome to goui"}, nil
+		return shared.HomeProps{Greeting: "Welcome to pogo"}, nil
 	})
 	log.Fatal(srv.ListenAndServe())
 }
@@ -168,7 +168,7 @@ package main
 
 import (
 	"%s/shared"
-	"goui/app"
+	"github.com/pavelgj/pogo/app"
 )
 
 func main() {
@@ -189,6 +189,6 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Created new goui app in %s\n\nNext steps:\n  cd %s\n  goui dev\n", targetDir, strings.TrimSpace(targetDir))
+	fmt.Printf("Created new pogo app in %s\n\nNext steps:\n  cd %s\n  pogo dev\n", targetDir, strings.TrimSpace(targetDir))
 	return nil
 }

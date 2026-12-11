@@ -13,11 +13,11 @@ import (
 func checkToolchain(compiler string) error {
 	out, err := exec.Command("go", "version").Output()
 	if err != nil {
-		return fmt.Errorf("go not found in PATH (goui requires Go 1.27+)")
+		return fmt.Errorf("go not found in PATH (pogo requires Go 1.27+)")
 	}
 	if maj, min, ok := parseGoVersion(string(out)); ok {
 		if maj < 1 || (maj == 1 && min < 27) {
-			return fmt.Errorf("goui requires Go 1.27+ for generic methods (found go%d.%d)", maj, min)
+			return fmt.Errorf("pogo requires Go 1.27+ for generic methods (found go%d.%d)", maj, min)
 		}
 	}
 
@@ -28,7 +28,7 @@ func checkToolchain(compiler string) error {
 		}
 		if maj, min, ok := parseTinyGoVersion(string(tout)); ok {
 			if maj == 0 && min < 42 {
-				return fmt.Errorf("goui requires TinyGo 0.42+ for Go 1.27 generic methods (found tinygo %d.%d)", maj, min)
+				return fmt.Errorf("pogo requires TinyGo 0.42+ for Go 1.27 generic methods (found tinygo %d.%d)", maj, min)
 			}
 		}
 	}

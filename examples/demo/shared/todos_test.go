@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"goui/rpc"
-	"goui/ui"
-	"goui/uitest"
+	"github.com/pavelgj/pogo/rpc"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/uitest"
 )
 
 func TestTodosPageWithMockedRPC(t *testing.T) {

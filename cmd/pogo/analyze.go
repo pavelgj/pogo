@@ -24,7 +24,7 @@ func analyzeWASM(dir, clientPkg, compiler string) error {
 		return nil
 	}
 
-	tmpOut := filepath.Join(os.TempDir(), fmt.Sprintf("goui-analyze-%d.wasm", os.Getpid()))
+	tmpOut := filepath.Join(os.TempDir(), fmt.Sprintf("pogo-analyze-%d.wasm", os.Getpid()))
 	defer os.Remove(tmpOut)
 
 	cmd := exec.Command("tinygo", "build", "-target", "wasm", "-opt=z", "-panic=trap", "-size=full", "-o", tmpOut, clientPkg)

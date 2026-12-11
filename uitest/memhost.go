@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"goui/ui"
+	"github.com/pavelgj/pogo/ui"
 )
 
 type listenerEntry struct {

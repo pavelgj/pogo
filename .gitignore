@@ -1,5 +1,5 @@
 dist/
-.goui/
+.pogo/
 *.wasm
 *.wasm.gz
 .DS_Store

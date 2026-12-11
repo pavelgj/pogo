@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"goui/ui"
-	"goui/wire"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/wire"
 )
 
 // LayoutFunc wraps the active page Node on both server (SSR) and client (WASM).
@@ -115,8 +115,8 @@ func Link(href string, items ...ui.Item) ui.Node {
 	})
 }
 
-// PageData is the wire payload serialized into SSR HTML (<script id="__GOUI_DATA__">)
-// and returned by /_goui/data during client-side navigation.
+// PageData is the wire payload serialized into SSR HTML (<script id="__POGO_DATA__">)
+// and returned by /_pogo/data during client-side navigation.
 type PageData struct {
 	Path     string            `json:"path"`
 	RawQuery string            `json:"rawQuery,omitempty"`
@@ -127,7 +127,7 @@ type PageData struct {
 	Redirect string            `json:"redirect,omitempty"`
 }
 
-// Manifest describes hashed assets emitted by `goui build`.
+// Manifest describes hashed assets emitted by `pogo build`.
 type Manifest struct {
 	WasmPath     string            `json:"wasmPath"`
 	WasmExecPath string            `json:"wasmExecPath"`

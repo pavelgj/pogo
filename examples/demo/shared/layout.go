@@ -3,8 +3,8 @@ package shared
 import (
 	"strings"
 
-	"goui/app"
-	"goui/ui"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/ui"
 )
 
 // Layout wraps every page on both server (SSR) and client (hydration + navigation).
@@ -28,7 +28,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 					ui.Path(ui.D("M2 17l10 5 10-5")),
 					ui.Path(ui.D("M2 12l10 5 10-5")),
 				),
-				ui.Span(ui.Text("goui")),
+				ui.Span(ui.Text("pogo")),
 			),
 			ui.Nav(ui.Class("nav"),
 				navLink("/", "Home"),

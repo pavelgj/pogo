@@ -54,7 +54,7 @@ func runDevCmd(args []string) error {
 		return err
 	}
 
-	devTmpDir := filepath.Join(absDir, ".goui", "dev")
+	devTmpDir := filepath.Join(absDir, ".pogo", "dev")
 	if err := os.MkdirAll(devTmpDir, 0o755); err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func runDevCmd(args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("goui dev server ready at %s (watching %s)", formatDevURL(cfg.Addr), watchRoot)
+	log.Printf("pogo dev server ready at %s (watching %s)", formatDevURL(cfg.Addr), watchRoot)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -186,9 +186,9 @@ func (r *devRunner) restartApp() error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Env = append(os.Environ(),
-		"GOUI_ADDR="+appAddr,
-		"GOUI_DEV=1",
-		"GOUI_PUBLIC_DIR="+pubDir,
+		"POGO_ADDR="+appAddr,
+		"POGO_DEV=1",
+		"POGO_PUBLIC_DIR="+pubDir,
 	)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -236,13 +236,13 @@ func (r *devRunner) stopApp() {
 
 func (r *devRunner) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_goui/events", r.hub.serveHTTP)
-	mux.HandleFunc("GET /_goui/app.wasm", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("GET /_pogo/events", r.hub.serveHTTP)
+	mux.HandleFunc("GET /_pogo/app.wasm", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/wasm")
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, req, r.wasmPath)
 	})
-	mux.HandleFunc("GET /_goui/wasm_exec.js", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("GET /_pogo/wasm_exec.js", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, req, r.wasmExecPath)
@@ -256,10 +256,10 @@ func (r *devRunner) handler() http.Handler {
 		if buildErr != "" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprintf(w, `<!doctype html><html><body style="margin:0;background:#0f1115;color:#f87171;font:14px/1.5 ui-monospace,monospace;padding:24px;"><pre>goui build error:
+			fmt.Fprintf(w, `<!doctype html><html><body style="margin:0;background:#0f1115;color:#f87171;font:14px/1.5 ui-monospace,monospace;padding:24px;"><pre>pogo build error:
 
 %s</pre><script>
-const es = new EventSource("/_goui/events");
+const es = new EventSource("/_pogo/events");
 es.addEventListener("reload", () => location.reload());
 </script></body></html>`, html.EscapeString(buildErr))
 			return
@@ -307,7 +307,7 @@ func snapshotTree(root string) map[string]fileSig {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if name == ".git" || name == ".goui" || name == "dist" || name == "node_modules" {
+			if name == ".git" || name == ".pogo" || name == "dist" || name == "node_modules" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -347,7 +347,7 @@ func diffSnapshots(prev, curr map[string]fileSig) (changed []string, goChanged b
 }
 
 func isWatchedFile(name string) bool {
-	if name == "go.mod" || name == "goui.json" {
+	if name == "go.mod" || name == "pogo.json" {
 		return true
 	}
 	switch filepath.Ext(name) {

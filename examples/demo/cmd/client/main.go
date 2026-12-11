@@ -3,8 +3,8 @@
 package main
 
 import (
-	"goui/app"
-	"goui/examples/demo/shared"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/examples/demo/shared"
 )
 
 func main() {

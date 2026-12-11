@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"goui/ui"
-	"goui/uitest"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/uitest"
 )
 
 type benchItem struct {

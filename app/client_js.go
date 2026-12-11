@@ -8,8 +8,8 @@ import (
 	"sync"
 	"syscall/js"
 
-	"goui/ui"
-	"goui/wire"
+	"github.com/pavelgj/pogo/ui"
+	"github.com/pavelgj/pogo/wire"
 )
 
 type clientRoute struct {
@@ -74,15 +74,15 @@ func (c *Client) Register[P any](route RouteSpec[P]) {
 	})
 }
 
-// Hydrate reads the server-embedded __GOUI_DATA__ payload, hydrates the SSR DOM inside
+// Hydrate reads the server-embedded __POGO_DATA__ payload, hydrates the SSR DOM inside
 // selector, hooks browser navigation events, and keeps the WASM runtime alive.
 func (c *Client) Hydrate(selector string) {
 	doc := js.Global().Get("document")
-	dataEl := doc.Call("getElementById", "__GOUI_DATA__")
+	dataEl := doc.Call("getElementById", "__POGO_DATA__")
 	if !dataEl.IsNull() && !dataEl.IsUndefined() {
 		raw := dataEl.Get("textContent").String()
 		if err := wire.Unmarshal([]byte(raw), &c.current); err != nil {
-			consoleError("goui: failed to parse __GOUI_DATA__: " + err.Error())
+			consoleError("pogo: failed to parse __POGO_DATA__: " + err.Error())
 		}
 	}
 	if c.current.Path == "" {
@@ -94,7 +94,7 @@ func (c *Client) Hydrate(selector string) {
 	root := c.buildTree()
 	rt, err := ui.HydrateBrowser(selector, root)
 	if err != nil {
-		consoleError("goui: hydrate failed: " + err.Error())
+		consoleError("pogo: hydrate failed: " + err.Error())
 		return
 	}
 	c.rt = rt
@@ -200,10 +200,10 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 
 	go func() {
 		encoded := js.Global().Call("encodeURIComponent", fullTarget).String()
-		dataURL := "/_goui/data?path=" + encoded
+		dataURL := "/_pogo/data?path=" + encoded
 		status, raw, err := fetchText(dataURL)
 		if err != nil {
-			consoleError("goui: navigation failed: " + err.Error())
+			consoleError("pogo: navigation failed: " + err.Error())
 			c.mu.Lock()
 			c.loading = false
 			c.navErr = status
@@ -222,7 +222,7 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 
 		var next PageData
 		if err := wire.Unmarshal(raw, &next); err != nil {
-			consoleError("goui: decode route data failed: " + err.Error())
+			consoleError("pogo: decode route data failed: " + err.Error())
 			c.mu.Lock()
 			c.loading = false
 			c.mu.Unlock()

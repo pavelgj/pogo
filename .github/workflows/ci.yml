@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run unit, component, and SSR tests
+        run: go test -race -v ./...
+      - name: Build WASM client packages
+        run: GOOS=js GOARCH=wasm go build ./ui/... ./app/... ./rpc/... ./wire/... ./examples/demo/cmd/client
+      - name: Build demo production bundle (Go compiler)
+        run: go run ./cmd/pogo build --dir ./examples/demo --compiler go

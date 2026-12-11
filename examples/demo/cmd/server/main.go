@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"goui/app"
-	"goui/examples/demo/shared"
-	"goui/rpc"
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/examples/demo/shared"
+	"github.com/pavelgj/pogo/rpc"
 )
 
 type todoStore struct {
@@ -99,7 +99,7 @@ func main() {
 
 	srv.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Powered-By", "goui")
+			w.Header().Set("X-Powered-By", "pogo")
 			next.ServeHTTP(w, r)
 		})
 	})
