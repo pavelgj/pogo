@@ -93,8 +93,21 @@ func BoolAttr(name string, on bool) Item {
 // Calling Class multiple times on the same element merges classes cleanly.
 func Class(names ...string) Item {
 	return itemFunc(func(el *Element) {
+		existing, _ := el.getAttr("class")
+		if len(names) == 1 {
+			n := strings.TrimSpace(names[0])
+			if n == "" {
+				return
+			}
+			if existing == "" {
+				el.setAttr("class", n)
+			} else {
+				el.setAttr("class", existing+" "+n)
+			}
+			return
+		}
 		var parts []string
-		if existing := el.attrs["class"]; existing != "" {
+		if existing != "" {
 			parts = append(parts, existing)
 		}
 		for _, n := range names {

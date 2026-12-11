@@ -8,14 +8,26 @@ import (
 	"syscall/js"
 )
 
+const delegatedIDProp = "__goui_id"
+
 // BrowserHost implements Host on top of the browser DOM via syscall/js.
+// Bubbling events (click, input, change, keydown, submit) use document-level
+// event delegation to avoid allocating a js.Func per interactive DOM element.
 type BrowserHost struct {
-	doc js.Value
+	doc          js.Value
+	nextNodeID   int
+	delegated    map[string]map[int]func(Event)
+	rootBound    map[string]js.Func
+	flushPending js.Func
 }
 
 // NewBrowserHost returns a Host backed by the current window.document.
 func NewBrowserHost() *BrowserHost {
-	return &BrowserHost{doc: js.Global().Get("document")}
+	return &BrowserHost{
+		doc:       js.Global().Get("document"),
+		delegated: make(map[string]map[int]func(Event)),
+		rootBound: make(map[string]js.Func),
+	}
 }
 
 // MountBrowser mounts root fresh into the DOM element matching selector.
@@ -62,47 +74,76 @@ func (h *BrowserHost) SetText(node HostNode, text string) {
 	node.(js.Value).Set("nodeValue", text)
 }
 
+func isDelegatedEvent(event string) bool {
+	switch event {
+	case "click", "input", "change", "keydown", "submit":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *BrowserHost) ensureRootListener(event string) {
+	if _, ok := h.rootBound[event]; ok {
+		return
+	}
+	h.delegated[event] = make(map[int]func(Event))
+	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) == 0 {
+			return nil
+		}
+		jsEvt := args[0]
+		table := h.delegated[event]
+		if len(table) == 0 {
+			return nil
+		}
+		stopped := false
+		evt := wrapJSEvent(event, jsEvt, &stopped)
+
+		cur := jsEvt.Get("target")
+		for !cur.IsNull() && !cur.IsUndefined() {
+			if idVal := cur.Get(delegatedIDProp); idVal.Type() == js.TypeNumber {
+				if fn, ok := table[idVal.Int()]; ok {
+					fn(evt)
+					if stopped {
+						break
+					}
+				}
+			}
+			cur = cur.Get("parentNode")
+		}
+		return nil
+	})
+	h.doc.Call("addEventListener", event, cb)
+	h.rootBound[event] = cb
+}
+
 func (h *BrowserHost) AddEventListener(node HostNode, event string, handler func(Event)) func() {
 	el := node.(js.Value)
+	if isDelegatedEvent(event) {
+		h.ensureRootListener(event)
+		var id int
+		if idVal := el.Get(delegatedIDProp); idVal.Type() == js.TypeNumber {
+			id = idVal.Int()
+		} else {
+			h.nextNodeID++
+			id = h.nextNodeID
+			el.Set(delegatedIDProp, id)
+		}
+		h.delegated[event][id] = handler
+		return func() {
+			delete(h.delegated[event], id)
+		}
+	}
+
+	// Non-bubbling events (e.g. focus, blur) attach directly to the element.
 	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		var jsEvt js.Value
 		if len(args) > 0 {
 			jsEvt = args[0]
 		}
-		var val string
-		var checked bool
-		var key string
-		if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
-			target := jsEvt.Get("target")
-			if !target.IsUndefined() && !target.IsNull() {
-				if v := target.Get("value"); v.Type() == js.TypeString {
-					val = v.String()
-				}
-				if c := target.Get("checked"); c.Type() == js.TypeBoolean {
-					checked = c.Bool()
-				}
-			}
-			if k := jsEvt.Get("key"); k.Type() == js.TypeString {
-				key = k.String()
-			}
-		}
-		evt := NewEvent(
-			event,
-			val,
-			checked,
-			key,
-			func() {
-				if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
-					jsEvt.Call("preventDefault")
-				}
-			},
-			func() {
-				if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
-					jsEvt.Call("stopPropagation")
-				}
-			},
-		)
-		handler(evt)
+		stopped := false
+		handler(wrapJSEvent(event, jsEvt, &stopped))
 		return nil
 	})
 	el.Call("addEventListener", event, cb)
@@ -112,11 +153,48 @@ func (h *BrowserHost) AddEventListener(node HostNode, event string, handler func
 	}
 }
 
+func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
+	var val string
+	var checked bool
+	var key string
+	if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
+		target := jsEvt.Get("target")
+		if !target.IsUndefined() && !target.IsNull() {
+			if v := target.Get("value"); v.Type() == js.TypeString {
+				val = v.String()
+			}
+			if c := target.Get("checked"); c.Type() == js.TypeBoolean {
+				checked = c.Bool()
+			}
+		}
+		if k := jsEvt.Get("key"); k.Type() == js.TypeString {
+			key = k.String()
+		}
+	}
+	return NewEvent(
+		event,
+		val,
+		checked,
+		key,
+		func() {
+			if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
+				jsEvt.Call("preventDefault")
+			}
+		},
+		func() {
+			*stopped = true
+			if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
+				jsEvt.Call("stopPropagation")
+			}
+		},
+	)
+}
+
 func (h *BrowserHost) InsertBefore(parent, child, before HostNode) {
 	p := parent.(js.Value)
 	c := child.(js.Value)
 	if before == nil {
-		p.Call("insertBefore", c, js.Null())
+		p.Call("appendChild", c)
 		return
 	}
 	p.Call("insertBefore", c, before.(js.Value))
@@ -144,7 +222,6 @@ func (h *BrowserHost) NextSibling(node HostNode) HostNode {
 
 func (h *BrowserHost) NodeTag(node HostNode) string {
 	v := node.(js.Value)
-	// Node.ELEMENT_NODE == 1
 	if v.Get("nodeType").Int() != 1 {
 		return ""
 	}

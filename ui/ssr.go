@@ -62,21 +62,27 @@ func renderSSR(w io.Writer, n Node, ctxValues map[uint64]any) error {
 		if _, err := io.WriteString(w, "<"+el.tag); err != nil {
 			return err
 		}
-		if len(el.attrs) > 0 {
-			keys := make([]string, 0, len(el.attrs))
-			for k := range el.attrs {
-				keys = append(keys, k)
+		if len(el.attrs) == 1 {
+			if err := writeSSRAttr(w, el.attrs[0]); err != nil {
+				return err
 			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				v := el.attrs[k]
-				if v == "" && boolAttrs[k] {
-					if _, err := io.WriteString(w, " "+k); err != nil {
-						return err
-					}
-					continue
-				}
-				if _, err := io.WriteString(w, ` `+k+`="`+html.EscapeString(v)+`"`); err != nil {
+		} else if len(el.attrs) == 2 {
+			a, b := el.attrs[0], el.attrs[1]
+			if a.name > b.name {
+				a, b = b, a
+			}
+			if err := writeSSRAttr(w, a); err != nil {
+				return err
+			}
+			if err := writeSSRAttr(w, b); err != nil {
+				return err
+			}
+		} else if len(el.attrs) > 2 {
+			sorted := make([]attrKV, len(el.attrs))
+			copy(sorted, el.attrs)
+			sort.Slice(sorted, func(i, j int) bool { return sorted[i].name < sorted[j].name })
+			for _, a := range sorted {
+				if err := writeSSRAttr(w, a); err != nil {
 					return err
 				}
 			}
@@ -121,4 +127,13 @@ func renderSSR(w io.Writer, n Node, ctxValues map[uint64]any) error {
 		return renderSSR(w, rendered, ctxValues)
 	}
 	return nil
+}
+
+func writeSSRAttr(w io.Writer, a attrKV) error {
+	if a.value == "" && boolAttrs[a.name] {
+		_, err := io.WriteString(w, " "+a.name)
+		return err
+	}
+	_, err := io.WriteString(w, ` `+a.name+`="`+html.EscapeString(a.value)+`"`)
+	return err
 }

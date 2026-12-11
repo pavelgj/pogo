@@ -19,17 +19,25 @@ type Runtime struct {
 	pendingEffects []*effectSlot
 }
 
+// eventSlot holds a mutable Go callback behind a single stable Host listener so
+// re-renders swap the Go function pointer without touching the DOM bridge.
+type eventSlot struct {
+	name    string
+	fn      func(Event)
+	cleanup func()
+}
+
 type fiber struct {
-	node          Node
-	parent        *fiber
-	parentHost    HostNode
-	hostNode      HostNode
-	children      []*fiber
-	child         *fiber
-	hooks         []any
-	ctxValues     map[uint64]any
-	eventCleanups map[string]func()
-	unmounted     bool
+	node       Node
+	parent     *fiber
+	parentHost HostNode
+	hostNode   HostNode
+	children   []*fiber
+	child      *fiber
+	hooks      []any
+	ctxValues  map[uint64]any
+	eventSlots []*eventSlot
+	unmounted  bool
 }
 
 type hydrateCursor struct {
@@ -39,7 +47,6 @@ type hydrateCursor struct {
 
 // Mount renders root into container from scratch (clearing any existing children).
 func Mount(host Host, container HostNode, root Node) *Runtime {
-	// Clear existing container contents before fresh mount.
 	for ch := host.FirstChild(container); ch != nil; {
 		next := host.NextSibling(ch)
 		host.RemoveChild(container, ch)
@@ -69,7 +76,6 @@ func Hydrate(host Host, container HostNode, root Node) *Runtime {
 		current: host.FirstChild(container),
 	}
 	rt.root = rt.hydrateFiber(root, nil, container, nil, cursor)
-	// Remove any leftover trailing SSR nodes that don't belong to the hydrated tree.
 	for cursor.current != nil {
 		next := host.NextSibling(cursor.current)
 		host.RemoveChild(container, cursor.current)
@@ -135,7 +141,6 @@ func (rt *Runtime) Flush() {
 		}
 	}()
 
-	// Guard against runaway render loops triggered by effects.
 	for pass := 0; pass < 32; pass++ {
 		rt.mu.Lock()
 		if len(rt.dirty) == 0 {
@@ -212,33 +217,39 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 		el := n.el
 		dom := rt.host.CreateElement(el.tag)
 		f.hostNode = dom
-		for k, v := range el.attrs {
-			rt.host.SetAttr(dom, k, v)
+		for _, a := range el.attrs {
+			rt.host.SetAttr(dom, a.name, a.value)
 		}
-		for k, v := range el.props {
-			rt.host.SetProp(dom, k, v)
+		for _, p := range el.props {
+			rt.host.SetProp(dom, p.name, p.value)
 		}
 		rt.attachEvents(f, el.events)
-		for _, ch := range el.children {
-			cf := rt.mountFiber(ch, f, dom, ctxValues, nil)
-			f.children = append(f.children, cf)
+		if len(el.children) > 0 {
+			f.children = make([]*fiber, len(el.children))
+			for i, ch := range el.children {
+				f.children[i] = rt.mountFiber(ch, f, dom, ctxValues, nil)
+			}
 		}
 		rt.host.InsertBefore(parentHost, dom, anchor)
 		return f
 
 	case KindFragment:
-		for _, ch := range n.children {
-			cf := rt.mountFiber(ch, f, parentHost, ctxValues, anchor)
-			f.children = append(f.children, cf)
+		if len(n.children) > 0 {
+			f.children = make([]*fiber, len(n.children))
+			for i, ch := range n.children {
+				f.children[i] = rt.mountFiber(ch, f, parentHost, ctxValues, anchor)
+			}
 		}
 		return f
 
 	case KindContextProvider:
 		childCtx := deriveCtxValues(ctxValues, n.provider.id, n.provider.value)
 		f.ctxValues = childCtx
-		for _, ch := range n.provider.children {
-			cf := rt.mountFiber(ch, f, parentHost, childCtx, anchor)
-			f.children = append(f.children, cf)
+		if len(n.provider.children) > 0 {
+			f.children = make([]*fiber, len(n.provider.children))
+			for i, ch := range n.provider.children {
+				f.children[i] = rt.mountFiber(ch, f, parentHost, childCtx, anchor)
+			}
 		}
 		return f
 
@@ -271,11 +282,9 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 		if cursor.current != nil && rt.host.NodeTag(cursor.current) == "" {
 			f.hostNode = cursor.current
 			cursor.current = rt.host.NextSibling(cursor.current)
-			// Ensure text matches in case SSR merged adjacent text nodes or differed.
 			rt.host.SetText(f.hostNode, n.text)
 			return f
 		}
-		// Fallback: insert missing text node before cursor.current.
 		f.hostNode = rt.host.CreateText(n.text)
 		rt.host.InsertBefore(parentHost, f.hostNode, cursor.current)
 		return f
@@ -286,9 +295,8 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			dom := cursor.current
 			cursor.current = rt.host.NextSibling(cursor.current)
 			f.hostNode = dom
-			// Sync controlled props and bind interactive event listeners.
-			for k, v := range el.props {
-				rt.host.SetProp(dom, k, v)
+			for _, p := range el.props {
+				rt.host.SetProp(dom, p.name, p.value)
 			}
 			rt.attachEvents(f, el.events)
 
@@ -296,9 +304,11 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 				parent:  dom,
 				current: rt.host.FirstChild(dom),
 			}
-			for _, ch := range el.children {
-				cf := rt.hydrateFiber(ch, f, dom, ctxValues, childCursor)
-				f.children = append(f.children, cf)
+			if len(el.children) > 0 {
+				f.children = make([]*fiber, len(el.children))
+				for i, ch := range el.children {
+					f.children[i] = rt.hydrateFiber(ch, f, dom, ctxValues, childCursor)
+				}
 			}
 			for childCursor.current != nil {
 				next := rt.host.NextSibling(childCursor.current)
@@ -307,22 +317,25 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			}
 			return f
 		}
-		// Mismatch fallback: mount fresh element before cursor.current.
 		return rt.mountFiber(n, parent, parentHost, ctxValues, cursor.current)
 
 	case KindFragment:
-		for _, ch := range n.children {
-			cf := rt.hydrateFiber(ch, f, parentHost, ctxValues, cursor)
-			f.children = append(f.children, cf)
+		if len(n.children) > 0 {
+			f.children = make([]*fiber, len(n.children))
+			for i, ch := range n.children {
+				f.children[i] = rt.hydrateFiber(ch, f, parentHost, ctxValues, cursor)
+			}
 		}
 		return f
 
 	case KindContextProvider:
 		childCtx := deriveCtxValues(ctxValues, n.provider.id, n.provider.value)
 		f.ctxValues = childCtx
-		for _, ch := range n.provider.children {
-			cf := rt.hydrateFiber(ch, f, parentHost, childCtx, cursor)
-			f.children = append(f.children, cf)
+		if len(n.provider.children) > 0 {
+			f.children = make([]*fiber, len(n.provider.children))
+			for i, ch := range n.provider.children {
+				f.children[i] = rt.hydrateFiber(ch, f, parentHost, childCtx, cursor)
+			}
 		}
 		return f
 
@@ -344,7 +357,6 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 		return rt.mountFiber(next, parent, parentHost, ctxValues, anchor)
 	}
 	if !sameNodeType(old.node, next) {
-		// Insert replacement before old's first host node (or anchor), then unmount old.
 		insertAnchor := old.firstHostNode()
 		if insertAnchor == nil {
 			insertAnchor = anchor
@@ -407,56 +419,108 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 }
 
 func (rt *Runtime) reconcileChildren(oldList []*fiber, nextList []Node, parent *fiber, parentHost HostNode, ctxValues map[uint64]any, afterAnchor HostNode) []*fiber {
+	// Fast path: mounting into an empty list appends in exact order with zero DOM moves.
+	if len(oldList) == 0 {
+		if len(nextList) == 0 {
+			return nil
+		}
+		nextFibers := make([]*fiber, len(nextList))
+		for i, n := range nextList {
+			nextFibers[i] = rt.mountFiber(n, parent, parentHost, ctxValues, afterAnchor)
+		}
+		return nextFibers
+	}
+
+	// Fast path: clearing all children.
+	if len(nextList) == 0 {
+		for _, f := range oldList {
+			rt.unmountFiber(f)
+		}
+		return nil
+	}
+
 	// Index old keyed fibers for O(1) lookup.
-	var oldKeyed map[string]*fiber
-	for _, f := range oldList {
+	var oldKeyed map[string]int
+	for i, f := range oldList {
 		if k := f.node.KeyValue(); k != "" {
 			if oldKeyed == nil {
-				oldKeyed = make(map[string]*fiber, len(oldList))
+				oldKeyed = make(map[string]int, len(oldList))
 			}
-			oldKeyed[k] = f
+			oldKeyed[k] = i
 		}
 	}
 
 	used := make([]bool, len(oldList))
-	usedKeyed := make(map[*fiber]bool)
 	nextFibers := make([]*fiber, len(nextList))
+	oldIdx := make([]int, len(nextList))
+
+	lastOldIdx := -1
+	needReorder := false
 
 	for i, n := range nextList {
-		var matched *fiber
+		matchedIdx := -1
 		if k := n.KeyValue(); k != "" {
-			if f, ok := oldKeyed[k]; ok && sameNodeType(f.node, n) {
-				matched = f
-				usedKeyed[f] = true
+			if idx, ok := oldKeyed[k]; ok && !used[idx] && sameNodeType(oldList[idx].node, n) {
+				matchedIdx = idx
 			}
 		} else if i < len(oldList) && oldList[i].node.KeyValue() == "" && !used[i] && sameNodeType(oldList[i].node, n) {
-			matched = oldList[i]
-			used[i] = true
+			matchedIdx = i
 		}
 
-		if matched != nil {
-			nextFibers[i] = rt.reconcileFiber(matched, n, parent, parentHost, ctxValues, afterAnchor)
+		if matchedIdx >= 0 {
+			used[matchedIdx] = true
+			matched := oldList[matchedIdx]
+			if matchedIdx < lastOldIdx {
+				needReorder = true
+			} else {
+				lastOldIdx = matchedIdx
+			}
+
+			var prevFirst HostNode
+			needsHostCheck := matched.node.kind == KindComponent || matched.node.kind == KindFragment || matched.node.kind == KindContextProvider
+			if needsHostCheck {
+				prevFirst = matched.firstHostNode()
+			}
+
+			reconciled := rt.reconcileFiber(matched, n, parent, parentHost, ctxValues, afterAnchor)
+			nextFibers[i] = reconciled
+
+			// If a component or fragment newly materialized host nodes, ensure placement.
+			if needsHostCheck && prevFirst == nil && reconciled.firstHostNode() != nil {
+				oldIdx[i] = -1
+				needReorder = true
+			} else {
+				oldIdx[i] = matchedIdx
+			}
 		} else {
 			nextFibers[i] = rt.mountFiber(n, parent, parentHost, ctxValues, afterAnchor)
+			oldIdx[i] = -1
+			// Newly mounted nodes were appended at afterAnchor; reorder only if any
+			// reused node ends up after this index (checked below).
+			needReorder = true
 		}
 	}
 
 	// Unmount any old fibers that were not reused.
 	for i, f := range oldList {
-		if f.node.KeyValue() != "" {
-			if !usedKeyed[f] {
-				rt.unmountFiber(f)
-			}
-		} else if !used[i] {
+		if !used[i] {
 			rt.unmountFiber(f)
 		}
 	}
 
-	// Ensure DOM order matches nextFibers by placing nodes right-to-left before nextAnchor.
+	if !needReorder {
+		return nextFibers
+	}
+
+	// Use Longest Increasing Subsequence (LIS) over oldIdx so stationary DOM nodes
+	// are untouched and only moved/inserted nodes trigger InsertBefore (zero NextSibling calls).
+	inLIS := computeLIS(oldIdx)
 	nextAnchor := afterAnchor
 	for i := len(nextFibers) - 1; i >= 0; i-- {
 		f := nextFibers[i]
-		rt.placeFiberBefore(f, parentHost, nextAnchor)
+		if !inLIS[i] {
+			rt.moveFiberBefore(f, parentHost, nextAnchor)
+		}
 		if first := f.firstHostNode(); first != nil {
 			nextAnchor = first
 		}
@@ -465,25 +529,69 @@ func (rt *Runtime) reconcileChildren(oldList []*fiber, nextList []Node, parent *
 	return nextFibers
 }
 
-func (rt *Runtime) placeFiberBefore(f *fiber, parentHost HostNode, anchor HostNode) {
+// computeLIS returns a mask marking indices in oldIdx (ignoring -1 entries) that form
+// a longest strictly increasing subsequence. Runs in O(n log n) in pure Go.
+func computeLIS(oldIdx []int) []bool {
+	n := len(oldIdx)
+	inLIS := make([]bool, n)
+	tails := make([]int, 0, n) // indices into oldIdx of smallest tail for each length
+	prev := make([]int, n)
+
+	for i, v := range oldIdx {
+		if v < 0 {
+			prev[i] = -1
+			continue
+		}
+		// Binary search for first tail with oldIdx[tail] >= v.
+		lo, hi := 0, len(tails)
+		for lo < hi {
+			mid := (lo + hi) >> 1
+			if oldIdx[tails[mid]] < v {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			prev[i] = tails[lo-1]
+		} else {
+			prev[i] = -1
+		}
+		if lo == len(tails) {
+			tails = append(tails, i)
+		} else {
+			tails[lo] = i
+		}
+	}
+
+	if len(tails) == 0 {
+		return inLIS
+	}
+	for k := tails[len(tails)-1]; k >= 0; k = prev[k] {
+		inLIS[k] = true
+	}
+	return inLIS
+}
+
+func (rt *Runtime) moveFiberBefore(f *fiber, parentHost HostNode, anchor HostNode) {
 	switch f.node.kind {
 	case KindEmpty:
 		return
 	case KindText, KindElement:
-		if f.hostNode != nil && !rt.host.SameNode(rt.host.NextSibling(f.hostNode), anchor) {
+		if f.hostNode != nil {
 			rt.host.InsertBefore(parentHost, f.hostNode, anchor)
 		}
 	case KindFragment, KindContextProvider:
 		curAnchor := anchor
 		for i := len(f.children) - 1; i >= 0; i-- {
-			rt.placeFiberBefore(f.children[i], parentHost, curAnchor)
+			rt.moveFiberBefore(f.children[i], parentHost, curAnchor)
 			if first := f.children[i].firstHostNode(); first != nil {
 				curAnchor = first
 			}
 		}
 	case KindComponent:
 		if f.child != nil {
-			rt.placeFiberBefore(f.child, parentHost, anchor)
+			rt.moveFiberBefore(f.child, parentHost, anchor)
 		}
 	}
 }
@@ -493,45 +601,94 @@ func (rt *Runtime) patchElement(f *fiber, next *Element) {
 	dom := f.hostNode
 
 	// Remove deleted attributes.
-	for k := range old.attrs {
-		if _, ok := next.attrs[k]; !ok {
-			rt.host.RemoveAttr(dom, k)
+	for _, oa := range old.attrs {
+		if _, ok := next.getAttr(oa.name); !ok {
+			rt.host.RemoveAttr(dom, oa.name)
 		}
 	}
 	// Set added or changed attributes.
-	for k, v := range next.attrs {
-		if oldV, ok := old.attrs[k]; !ok || oldV != v {
-			rt.host.SetAttr(dom, k, v)
+	for _, na := range next.attrs {
+		if ov, ok := old.getAttr(na.name); !ok || ov != na.value {
+			rt.host.SetAttr(dom, na.name, na.value)
 		}
 	}
 	// Always sync controlled DOM props (the user may have edited an <input> live).
-	for k, v := range next.props {
-		rt.host.SetProp(dom, k, v)
+	for _, p := range next.props {
+		rt.host.SetProp(dom, p.name, p.value)
 	}
 
-	// Rebind event listeners so closures always see the latest render scope.
-	rt.detachEvents(f)
-	rt.attachEvents(f, next.events)
+	// Update event handlers in place without tearing down host listeners.
+	rt.patchEvents(f, next.events)
 }
 
-func (rt *Runtime) attachEvents(f *fiber, events map[string]func(Event)) {
+func (rt *Runtime) attachEvents(f *fiber, events []eventKV) {
 	if len(events) == 0 {
 		return
 	}
-	f.eventCleanups = make(map[string]func(), len(events))
-	for name, fn := range events {
-		cleanup := rt.host.AddEventListener(f.hostNode, name, fn)
-		if cleanup != nil {
-			f.eventCleanups[name] = cleanup
+	f.eventSlots = make([]*eventSlot, len(events))
+	for i, ev := range events {
+		slot := &eventSlot{name: ev.name, fn: ev.fn}
+		slot.cleanup = rt.host.AddEventListener(f.hostNode, ev.name, func(e Event) {
+			if slot.fn != nil {
+				slot.fn(e)
+			}
+		})
+		f.eventSlots[i] = slot
+	}
+}
+
+func (rt *Runtime) patchEvents(f *fiber, next []eventKV) {
+	if len(f.eventSlots) == 0 && len(next) == 0 {
+		return
+	}
+	// Remove slots whose event name is no longer present.
+	if len(f.eventSlots) > 0 {
+		kept := f.eventSlots[:0]
+		for _, slot := range f.eventSlots {
+			found := false
+			for _, ev := range next {
+				if ev.name == slot.name {
+					found = true
+					break
+				}
+			}
+			if found {
+				kept = append(kept, slot)
+			} else if slot.cleanup != nil {
+				slot.cleanup()
+			}
+		}
+		f.eventSlots = kept
+	}
+	// Update existing slots in place (zero Host calls!) or attach brand-new events.
+	for _, ev := range next {
+		updated := false
+		for _, slot := range f.eventSlots {
+			if slot.name == ev.name {
+				slot.fn = ev.fn
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			slot := &eventSlot{name: ev.name, fn: ev.fn}
+			slot.cleanup = rt.host.AddEventListener(f.hostNode, ev.name, func(e Event) {
+				if slot.fn != nil {
+					slot.fn(e)
+				}
+			})
+			f.eventSlots = append(f.eventSlots, slot)
 		}
 	}
 }
 
 func (rt *Runtime) detachEvents(f *fiber) {
-	for _, cleanup := range f.eventCleanups {
-		cleanup()
+	for _, slot := range f.eventSlots {
+		if slot.cleanup != nil {
+			slot.cleanup()
+		}
 	}
-	f.eventCleanups = nil
+	f.eventSlots = nil
 }
 
 func (rt *Runtime) unmountFiber(f *fiber) {
@@ -540,7 +697,6 @@ func (rt *Runtime) unmountFiber(f *fiber) {
 	}
 	f.unmounted = true
 
-	// Clean up component effects.
 	for _, raw := range f.hooks {
 		if slot, ok := raw.(*effectSlot); ok && slot.cleanup != nil {
 			slot.cleanup()
@@ -572,8 +728,6 @@ func (rt *Runtime) unmountFiber(f *fiber) {
 	}
 }
 
-// unmountSubtreeHooks cleans up effects and event listeners on descendants of an
-// element that is already being removed as a single parent DOM node.
 func (rt *Runtime) unmountSubtreeHooks(f *fiber) {
 	if f == nil || f.unmounted {
 		return

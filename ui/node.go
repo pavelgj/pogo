@@ -50,50 +50,79 @@ func (n Node) applyTo(el *Element) {
 	el.children = append(el.children, n)
 }
 
+type attrKV struct {
+	name  string
+	value string
+}
+
+type propKV struct {
+	name  string
+	value any
+}
+
+type eventKV struct {
+	name string
+	fn   func(Event)
+}
+
 // Element represents a virtual HTML element.
+// Attributes, props, and events are stored in small slices instead of maps because
+// most elements have 0-2 entries, avoiding per-element map allocations during renders.
 type Element struct {
 	tag      string
 	key      string
-	attrs    map[string]string
-	props    map[string]any
-	events   map[string]func(Event)
+	attrs    []attrKV
+	props    []propKV
+	events   []eventKV
 	children []Node
 }
 
 // Tag returns the HTML tag name.
 func (e *Element) Tag() string { return e.tag }
 
-// Attrs returns the element's HTML attributes.
-func (e *Element) Attrs() map[string]string { return e.attrs }
-
-// Props returns the element's live DOM properties (e.g. value, checked).
-func (e *Element) Props() map[string]any { return e.props }
-
 // Children returns the element's child nodes.
 func (e *Element) Children() []Node { return e.children }
 
-func (e *Element) setAttr(name, value string) {
-	if e.attrs == nil {
-		e.attrs = make(map[string]string)
+func (e *Element) getAttr(name string) (string, bool) {
+	for _, a := range e.attrs {
+		if a.name == name {
+			return a.value, true
+		}
 	}
-	e.attrs[name] = value
+	return "", false
+}
+
+func (e *Element) setAttr(name, value string) {
+	for i := range e.attrs {
+		if e.attrs[i].name == name {
+			e.attrs[i].value = value
+			return
+		}
+	}
+	e.attrs = append(e.attrs, attrKV{name: name, value: value})
 }
 
 func (e *Element) setProp(name string, value any) {
-	if e.props == nil {
-		e.props = make(map[string]any)
+	for i := range e.props {
+		if e.props[i].name == name {
+			e.props[i].value = value
+			return
+		}
 	}
-	e.props[name] = value
+	e.props = append(e.props, propKV{name: name, value: value})
 }
 
 func (e *Element) setEvent(name string, fn func(Event)) {
 	if fn == nil {
 		return
 	}
-	if e.events == nil {
-		e.events = make(map[string]func(Event))
+	for i := range e.events {
+		if e.events[i].name == name {
+			e.events[i].fn = fn
+			return
+		}
 	}
-	e.events[name] = fn
+	e.events = append(e.events, eventKV{name: name, fn: fn})
 }
 
 type itemFunc func(*Element)
@@ -165,10 +194,12 @@ func When(cond bool, fn func() Node) Node {
 // IfItem applies item to an element only when cond is true.
 func IfItem(cond bool, item Item) Item {
 	if !cond || item == nil {
-		return itemFunc(func(*Element) {})
+		return noopItem
 	}
 	return item
 }
+
+var noopItem Item = itemFunc(func(*Element) {})
 
 // Map transforms a slice into a Fragment of child nodes.
 func Map[T any](items []T, fn func(item T, index int) Node) Node {

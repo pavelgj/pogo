@@ -163,3 +163,38 @@ func TestControlledInputAndForm(t *testing.T) {
 		t.Fatalf("expected input cleared after submit, got %q", got)
 	}
 }
+
+func TestKeyedSwapPrependInsertAndDelete(t *testing.T) {
+	render := func(items []string) ui.Node {
+		return ui.Ul(
+			ui.Map(items, func(it string, _ int) ui.Node {
+				return ui.Li(ui.Key(it), ui.Text(it))
+			}),
+		)
+	}
+	texts := func(s *uitest.Screen) string {
+		lis := s.AllByTag("li")
+		out := make([]string, len(lis))
+		for i, li := range lis {
+			out[i] = li.Text()
+		}
+		return strings.Join(out, ",")
+	}
+
+	s := uitest.Mount(render([]string{"a", "b", "c", "d", "e"}))
+	// Swap 1 and 3
+	s.Update(render([]string{"a", "d", "c", "b", "e"}))
+	if got := texts(s); got != "a,d,c,b,e" {
+		t.Fatalf("after swap: got %q", got)
+	}
+	// Prepend
+	s.Update(render([]string{"z", "a", "d", "c", "b", "e"}))
+	if got := texts(s); got != "z,a,d,c,b,e" {
+		t.Fatalf("after prepend: got %q", got)
+	}
+	// Insert in middle + delete
+	s.Update(render([]string{"z", "a", "mid", "c", "e"}))
+	if got := texts(s); got != "z,a,mid,c,e" {
+		t.Fatalf("after middle insert/delete: got %q", got)
+	}
+}
