@@ -17,10 +17,12 @@ type Host interface {
 	InsertBefore(parent, child, before HostNode)
 	RemoveChild(parent, child HostNode)
 
-	// Tree inspection used for SSR hydration.
+	// Tree inspection used for SSR hydration and node ordering.
 	FirstChild(parent HostNode) HostNode
 	NextSibling(node HostNode) HostNode
 	NodeTag(node HostNode) string // lowercase tag for elements, "" for text/other nodes
+	// SameNode compares two HostNodes safely (syscall/js.Value cannot use ==).
+	SameNode(a, b HostNode) bool
 
 	// ScheduleFlush schedules a batched re-render flush (e.g. queueMicrotask in browser,
 	// or synchronous callback in tests).

@@ -470,7 +470,7 @@ func (rt *Runtime) placeFiberBefore(f *fiber, parentHost HostNode, anchor HostNo
 	case KindEmpty:
 		return
 	case KindText, KindElement:
-		if f.hostNode != nil && rt.host.NextSibling(f.hostNode) != anchor {
+		if f.hostNode != nil && !rt.host.SameNode(rt.host.NextSibling(f.hostNode), anchor) {
 			rt.host.InsertBefore(parentHost, f.hostNode, anchor)
 		}
 	case KindFragment, KindContextProvider:

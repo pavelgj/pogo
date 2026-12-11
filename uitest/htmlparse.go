@@ -1,0 +1,144 @@
+package uitest
+
+import (
+	"html"
+	"strings"
+)
+
+// parseSSRHTML parses SSR-generated HTML into memNode children under container,
+// allowing uitest.Hydrate to exercise real SSR-to-DOM hydration in pure Go.
+func parseSSRHTML(container *memNode, src string) {
+	stack := []*memNode{container}
+	i := 0
+	n := len(src)
+
+	for i < n {
+		if src[i] != '<' {
+			start := i
+			for i < n && src[i] != '<' {
+				i++
+			}
+			txt := html.UnescapeString(src[start:i])
+			appendChild(stack[len(stack)-1], &memNode{text: txt})
+			continue
+		}
+
+		// Closing tag: </tag>
+		if i+1 < n && src[i+1] == '/' {
+			end := strings.IndexByte(src[i:], '>')
+			if end < 0 {
+				break
+			}
+			tag := strings.ToLower(strings.TrimSpace(src[i+2 : i+end]))
+			i += end + 1
+			for len(stack) > 1 {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if top.tag == tag {
+					break
+				}
+			}
+			continue
+		}
+
+		// Comment: <!-- ... -->
+		if strings.HasPrefix(src[i:], "<!--") {
+			end := strings.Index(src[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+
+		// Opening tag: <tag attr="val" ...>
+		i++ // skip '<'
+		tagStart := i
+		for i < n && src[i] != '>' && src[i] != '/' && !isSpace(src[i]) {
+			i++
+		}
+		tag := strings.ToLower(src[tagStart:i])
+		el := &memNode{
+			tag:       tag,
+			attrs:     make(map[string]string),
+			props:     make(map[string]any),
+			listeners: make(map[string][]listenerEntry),
+		}
+
+		selfClosing := false
+		for i < n {
+			for i < n && isSpace(src[i]) {
+				i++
+			}
+			if i >= n {
+				break
+			}
+			if src[i] == '>' {
+				i++
+				break
+			}
+			if src[i] == '/' && i+1 < n && src[i+1] == '>' {
+				selfClosing = true
+				i += 2
+				break
+			}
+
+			nameStart := i
+			for i < n && src[i] != '=' && src[i] != '>' && src[i] != '/' && !isSpace(src[i]) {
+				i++
+			}
+			attrName := strings.ToLower(src[nameStart:i])
+			for i < n && isSpace(src[i]) {
+				i++
+			}
+			attrVal := ""
+			if i < n && src[i] == '=' {
+				i++
+				for i < n && isSpace(src[i]) {
+					i++
+				}
+				if i < n && (src[i] == '"' || src[i] == '\'') {
+					quote := src[i]
+					i++
+					valStart := i
+					for i < n && src[i] != quote {
+						i++
+					}
+					attrVal = html.UnescapeString(src[valStart:i])
+					if i < n {
+						i++
+					}
+				} else {
+					valStart := i
+					for i < n && !isSpace(src[i]) && src[i] != '>' {
+						i++
+					}
+					attrVal = html.UnescapeString(src[valStart:i])
+				}
+			}
+			if attrName != "" {
+				el.attrs[attrName] = attrVal
+				if attrName == "value" {
+					el.props["value"] = attrVal
+				}
+				if attrName == "checked" {
+					el.props["checked"] = true
+				}
+			}
+		}
+
+		appendChild(stack[len(stack)-1], el)
+		if !selfClosing && !isVoidTag(tag) {
+			stack = append(stack, el)
+		}
+	}
+}
+
+func appendChild(parent, child *memNode) {
+	child.parent = parent
+	parent.children = append(parent.children, child)
+}
+
+func isSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}

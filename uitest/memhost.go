@@ -1,0 +1,249 @@
+package uitest
+
+import (
+	"html"
+	"sort"
+	"strings"
+
+	"goui/ui"
+)
+
+type listenerEntry struct {
+	id int
+	fn func(ui.Event)
+}
+
+type memNode struct {
+	tag       string // empty for text nodes
+	text      string
+	attrs     map[string]string
+	props     map[string]any
+	listeners map[string][]listenerEntry
+	parent    *memNode
+	children  []*memNode
+}
+
+type memHost struct {
+	nextListenerID int
+	batchDepth     int
+	pendingFlushes []func()
+}
+
+func newMemHost() *memHost {
+	return &memHost{}
+}
+
+func (h *memHost) CreateElement(tag string) ui.HostNode {
+	return &memNode{
+		tag:       strings.ToLower(tag),
+		attrs:     make(map[string]string),
+		props:     make(map[string]any),
+		listeners: make(map[string][]listenerEntry),
+	}
+}
+
+func (h *memHost) CreateText(text string) ui.HostNode {
+	return &memNode{text: text}
+}
+
+func (h *memHost) SetAttr(node ui.HostNode, name, value string) {
+	n := node.(*memNode)
+	if n.attrs == nil {
+		n.attrs = make(map[string]string)
+	}
+	n.attrs[name] = value
+}
+
+func (h *memHost) RemoveAttr(node ui.HostNode, name string) {
+	delete(node.(*memNode).attrs, name)
+}
+
+func (h *memHost) SetProp(node ui.HostNode, name string, value any) {
+	n := node.(*memNode)
+	if n.props == nil {
+		n.props = make(map[string]any)
+	}
+	n.props[name] = value
+}
+
+func (h *memHost) SetText(node ui.HostNode, text string) {
+	node.(*memNode).text = text
+}
+
+func (h *memHost) AddEventListener(node ui.HostNode, event string, handler func(ui.Event)) func() {
+	n := node.(*memNode)
+	if n.listeners == nil {
+		n.listeners = make(map[string][]listenerEntry)
+	}
+	h.nextListenerID++
+	id := h.nextListenerID
+	n.listeners[event] = append(n.listeners[event], listenerEntry{id: id, fn: handler})
+	return func() {
+		list := n.listeners[event]
+		for i, entry := range list {
+			if entry.id == id {
+				n.listeners[event] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (h *memHost) InsertBefore(parent, child, before ui.HostNode) {
+	p := parent.(*memNode)
+	c := child.(*memNode)
+	if c.parent != nil {
+		removeChildNode(c.parent, c)
+	}
+	c.parent = p
+	if before == nil {
+		p.children = append(p.children, c)
+		return
+	}
+	b := before.(*memNode)
+	for i, existing := range p.children {
+		if existing == b {
+			p.children = append(p.children, nil)
+			copy(p.children[i+1:], p.children[i:])
+			p.children[i] = c
+			return
+		}
+	}
+	p.children = append(p.children, c)
+}
+
+func (h *memHost) RemoveChild(parent, child ui.HostNode) {
+	removeChildNode(parent.(*memNode), child.(*memNode))
+}
+
+func removeChildNode(p, c *memNode) {
+	for i, existing := range p.children {
+		if existing == c {
+			p.children = append(p.children[:i], p.children[i+1:]...)
+			c.parent = nil
+			return
+		}
+	}
+}
+
+func (h *memHost) FirstChild(parent ui.HostNode) ui.HostNode {
+	p := parent.(*memNode)
+	if len(p.children) == 0 {
+		return nil
+	}
+	return p.children[0]
+}
+
+func (h *memHost) NextSibling(node ui.HostNode) ui.HostNode {
+	n := node.(*memNode)
+	if n.parent == nil {
+		return nil
+	}
+	for i, ch := range n.parent.children {
+		if ch == n {
+			if i+1 < len(n.parent.children) {
+				return n.parent.children[i+1]
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func (h *memHost) NodeTag(node ui.HostNode) string {
+	return node.(*memNode).tag
+}
+
+func (h *memHost) SameNode(a, b ui.HostNode) bool {
+	return a == b
+}
+
+func (h *memHost) ScheduleFlush(fn func()) {
+	if h.batchDepth > 0 {
+		h.pendingFlushes = append(h.pendingFlushes, fn)
+		return
+	}
+	fn()
+}
+
+func (h *memHost) batch(fn func()) {
+	h.batchDepth++
+	fn()
+	h.batchDepth--
+	if h.batchDepth == 0 {
+		for len(h.pendingFlushes) > 0 {
+			flushes := h.pendingFlushes
+			h.pendingFlushes = nil
+			for _, f := range flushes {
+				f()
+			}
+		}
+	}
+}
+
+func (n *memNode) textContent(b *strings.Builder) {
+	if n.tag == "" {
+		b.WriteString(n.text)
+		return
+	}
+	for _, ch := range n.children {
+		ch.textContent(b)
+	}
+}
+
+func (n *memNode) outerHTML(b *strings.Builder) {
+	if n.tag == "" {
+		b.WriteString(html.EscapeString(n.text))
+		return
+	}
+	b.WriteByte('<')
+	b.WriteString(n.tag)
+	if len(n.attrs) > 0 {
+		keys := make([]string, 0, len(n.attrs))
+		for k := range n.attrs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := n.attrs[k]
+			if v == "" && isBoolAttr(k) {
+				b.WriteByte(' ')
+				b.WriteString(k)
+				continue
+			}
+			b.WriteByte(' ')
+			b.WriteString(k)
+			b.WriteString(`="`)
+			b.WriteString(html.EscapeString(v))
+			b.WriteByte('"')
+		}
+	}
+	b.WriteByte('>')
+	if isVoidTag(n.tag) {
+		return
+	}
+	for _, ch := range n.children {
+		ch.outerHTML(b)
+	}
+	b.WriteString("</")
+	b.WriteString(n.tag)
+	b.WriteByte('>')
+}
+
+func isVoidTag(tag string) bool {
+	switch tag {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBoolAttr(name string) bool {
+	switch name {
+	case "autofocus", "checked", "disabled", "hidden", "multiple", "readonly", "required", "selected":
+		return true
+	default:
+		return false
+	}
+}
