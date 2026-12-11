@@ -198,3 +198,78 @@ func TestKeyedSwapPrependInsertAndDelete(t *testing.T) {
 		t.Fatalf("after middle insert/delete: got %q", got)
 	}
 }
+
+func TestSVGNamespaceAndUnsafeHTML(t *testing.T) {
+	node := ui.Div(
+		ui.Svg(ui.ViewBox("0 0 24 24"), ui.Path(ui.D("M0 0L24 24"))),
+		ui.Div(ui.Data("testid", "raw"), ui.UnsafeHTML("<strong>bold</strong>")),
+	)
+	html := ui.RenderToString(node)
+	if !strings.Contains(html, `<svg viewBox="0 0 24 24"><path d="M0 0L24 24"></path></svg>`) {
+		t.Fatalf("unexpected SVG SSR: %s", html)
+	}
+	if !strings.Contains(html, `<strong>bold</strong>`) {
+		t.Fatalf("expected unescaped UnsafeHTML in SSR: %s", html)
+	}
+
+	s := uitest.Mount(node)
+	if ns := s.ByTag("svg").Namespace(); ns != ui.SVGNamespace {
+		t.Fatalf("svg ns = %q, want %q", ns, ui.SVGNamespace)
+	}
+	if ns := s.ByTag("path").Namespace(); ns != ui.SVGNamespace {
+		t.Fatalf("path ns = %q, want %q", ns, ui.SVGNamespace)
+	}
+	if got := s.ByTestID("raw").Text(); got != "bold" {
+		t.Fatalf("raw text = %q, want bold", got)
+	}
+}
+
+func TestErrorBoundarySSRAndStatePanic(t *testing.T) {
+	boom := func(c *ui.Ctx, crashNow bool) ui.Node {
+		crash, setCrash := c.UseState(crashNow)
+		if crash {
+			panic("kaboom")
+		}
+		return ui.Button(ui.Data("testid", "boom"), ui.OnClick(func() { setCrash(true) }), ui.Text("Crash"))
+	}
+	fallback := func(err any) ui.Node {
+		return ui.Div(ui.Data("testid", "fb"), ui.Textf("Caught: %v", err))
+	}
+
+	// SSR recovery.
+	ssr := ui.RenderToString(ui.ErrorBoundary(fallback, ui.C(boom, true)))
+	if !strings.Contains(ssr, "Caught: kaboom") {
+		t.Fatalf("expected SSR error boundary fallback, got %s", ssr)
+	}
+
+	// Client state-triggered panic recovery.
+	s := uitest.Mount(ui.ErrorBoundary(fallback, ui.C(boom, false)))
+	s.ByTestID("boom").Click()
+	if got := s.ByTestID("fb").Text(); got != "Caught: kaboom" {
+		t.Fatalf("expected runtime fallback, got %q", got)
+	}
+}
+
+func TestDOMRefFocusAndUnmount(t *testing.T) {
+	var captured *ui.DOMRef
+	comp := func(c *ui.Ctx) ui.Node {
+		ref := c.UseDOMRef()
+		captured = ref
+		return ui.Div(
+			ui.Input(ui.Data("testid", "inp"), ui.AttachRef(ref)),
+			ui.Button(ui.Data("testid", "foc"), ui.OnClick(func() { ref.Focus() }), ui.Text("Focus")),
+		)
+	}
+	s := uitest.Mount(ui.C0(comp))
+	if !captured.IsMounted() {
+		t.Fatal("expected DOMRef to be mounted")
+	}
+	s.ByTestID("foc").Click()
+	if !s.ByTestID("inp").IsFocused() {
+		t.Fatal("expected input to be focused via DOMRef.Focus()")
+	}
+	s.Unmount()
+	if captured.IsMounted() {
+		t.Fatal("expected DOMRef to clear on unmount")
+	}
+}

@@ -2,10 +2,15 @@ package ui
 
 // Event represents a normalized DOM event passed to event handlers.
 type Event struct {
-	Type    string
-	Value   string
-	Checked bool
-	Key     string
+	Type     string
+	Value    string
+	Checked  bool
+	Key      string
+	Button   int
+	CtrlKey  bool
+	MetaKey  bool
+	ShiftKey bool
+	AltKey   bool
 
 	preventDefault  func()
 	stopPropagation func()
@@ -37,7 +42,12 @@ func (e Event) StopPropagation() {
 	}
 }
 
-// On attaches a handler for any DOM event name (e.g. "click", "input", "submit").
+// HasModifier reports whether Ctrl, Meta (Cmd), Shift, or Alt was held during the event.
+func (e Event) HasModifier() bool {
+	return e.CtrlKey || e.MetaKey || e.ShiftKey || e.AltKey
+}
+
+// On attaches a handler for any DOM event name (e.g. "click", "input", "submit", "my-custom-event").
 func On(event string, fn func(Event)) Item {
 	return itemFunc(func(el *Element) {
 		el.setEvent(event, fn)
@@ -85,4 +95,29 @@ func OnSubmitEvent(fn func(Event)) Item {
 // OnKeyDown attaches a keydown handler receiving the pressed key name (e.g. "Enter", "Escape").
 func OnKeyDown(fn func(key string)) Item {
 	return On("keydown", func(e Event) { fn(e.Key) })
+}
+
+// OnKeyUp attaches a keyup handler receiving the released key name.
+func OnKeyUp(fn func(key string)) Item {
+	return On("keyup", func(e Event) { fn(e.Key) })
+}
+
+// OnFocus attaches a focus handler.
+func OnFocus(fn func()) Item {
+	return On("focus", func(Event) { fn() })
+}
+
+// OnBlur attaches a blur handler.
+func OnBlur(fn func()) Item {
+	return On("blur", func(Event) { fn() })
+}
+
+// OnMouseEnter attaches a mouseenter handler.
+func OnMouseEnter(fn func()) Item {
+	return On("mouseenter", func(Event) { fn() })
+}
+
+// OnMouseLeave attaches a mouseleave handler.
+func OnMouseLeave(fn func()) Item {
+	return On("mouseleave", func(Event) { fn() })
 }

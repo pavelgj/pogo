@@ -37,6 +37,8 @@ type fiber struct {
 	hooks      []any
 	ctxValues  map[uint64]any
 	eventSlots []*eventSlot
+	domRef     *DOMRef
+	caughtErr  any
 	unmounted  bool
 }
 
@@ -186,14 +188,51 @@ func (rt *Runtime) runPendingEffects() {
 }
 
 func (rt *Runtime) rerenderComponent(f *fiber) {
-	ctx := &Ctx{
-		rt:        rt,
-		fiber:     f,
-		ctxValues: f.ctxValues,
+	var caught any
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				caught = r
+			}
+		}()
+		ctx := &Ctx{
+			rt:        rt,
+			fiber:     f,
+			ctxValues: f.ctxValues,
+		}
+		nextNode := f.node.comp.render(ctx)
+		anchor := nextHostAnchor(f)
+		f.child = rt.reconcileFiber(f.child, nextNode, f, f.parentHost, f.ctxValues, anchor)
+	}()
+	if caught != nil {
+		if boundary := findErrorBoundary(f); boundary != nil {
+			rt.tripBoundary(boundary, caught)
+			return
+		}
+		panic(caught)
 	}
-	nextNode := f.node.comp.render(ctx)
-	anchor := nextHostAnchor(f)
-	f.child = rt.reconcileFiber(f.child, nextNode, f, f.parentHost, f.ctxValues, anchor)
+}
+
+func findErrorBoundary(f *fiber) *fiber {
+	for cur := f.parent; cur != nil; cur = cur.parent {
+		if cur.node.kind == KindErrorBoundary {
+			return cur
+		}
+	}
+	return nil
+}
+
+func (rt *Runtime) tripBoundary(b *fiber, err any) {
+	b.caughtErr = err
+	for _, ch := range b.children {
+		rt.unmountFiber(ch)
+	}
+	b.children = nil
+	if b.node.boundary.fallback != nil {
+		anchor := nextHostAnchor(b)
+		fb := b.node.boundary.fallback(err)
+		b.children = []*fiber{rt.mountFiber(fb, b, b.parentHost, b.ctxValues, anchor)}
+	}
 }
 
 func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxValues map[uint64]any, anchor HostNode) *fiber {
@@ -215,7 +254,16 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 
 	case KindElement:
 		el := n.el
-		dom := rt.host.CreateElement(el.tag)
+		ns := el.ns
+		if ns == "" && parent != nil && parent.node.kind == KindElement && parent.node.el.ns == SVGNamespace && parent.node.el.tag != "foreignobject" {
+			ns = SVGNamespace
+		}
+		var dom HostNode
+		if ns != "" {
+			dom = rt.host.CreateElementNS(ns, el.tag)
+		} else {
+			dom = rt.host.CreateElement(el.tag)
+		}
 		f.hostNode = dom
 		for _, a := range el.attrs {
 			rt.host.SetAttr(dom, a.name, a.value)
@@ -224,7 +272,8 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 			rt.host.SetProp(dom, p.name, p.value)
 		}
 		rt.attachEvents(f, el.events)
-		if len(el.children) > 0 {
+		rt.bindRef(f, el.domRef)
+		if !el.hasRaw && len(el.children) > 0 {
 			f.children = make([]*fiber, len(el.children))
 			for i, ch := range el.children {
 				f.children[i] = rt.mountFiber(ch, f, dom, ctxValues, nil)
@@ -250,6 +299,26 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 			for i, ch := range n.provider.children {
 				f.children[i] = rt.mountFiber(ch, f, parentHost, childCtx, anchor)
 			}
+		}
+		return f
+
+	case KindErrorBoundary:
+		var caught any
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					caught = r
+				}
+			}()
+			if len(n.boundary.children) > 0 {
+				f.children = make([]*fiber, 0, len(n.boundary.children))
+				for _, ch := range n.boundary.children {
+					f.children = append(f.children, rt.mountFiber(ch, f, parentHost, ctxValues, anchor))
+				}
+			}
+		}()
+		if caught != nil {
+			rt.tripBoundary(f, caught)
 		}
 		return f
 
@@ -296,9 +365,17 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			cursor.current = rt.host.NextSibling(cursor.current)
 			f.hostNode = dom
 			for _, p := range el.props {
+				if p.name == "innerHTML" {
+					continue // SSR already populated innerHTML
+				}
 				rt.host.SetProp(dom, p.name, p.value)
 			}
 			rt.attachEvents(f, el.events)
+			rt.bindRef(f, el.domRef)
+
+			if el.hasRaw {
+				return f
+			}
 
 			childCursor := &hydrateCursor{
 				parent:  dom,
@@ -336,6 +413,26 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			for i, ch := range n.provider.children {
 				f.children[i] = rt.hydrateFiber(ch, f, parentHost, childCtx, cursor)
 			}
+		}
+		return f
+
+	case KindErrorBoundary:
+		var caught any
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					caught = r
+				}
+			}()
+			if len(n.boundary.children) > 0 {
+				f.children = make([]*fiber, 0, len(n.boundary.children))
+				for _, ch := range n.boundary.children {
+					f.children = append(f.children, rt.hydrateFiber(ch, f, parentHost, ctxValues, cursor))
+				}
+			}
+		}()
+		if caught != nil {
+			rt.tripBoundary(f, caught)
 		}
 		return f
 
@@ -387,7 +484,9 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 		rt.patchElement(old, next.el)
 		old.node = next
 		old.ctxValues = ctxValues
-		old.children = rt.reconcileChildren(old.children, next.el.children, old, old.hostNode, ctxValues, nil)
+		if !next.el.hasRaw {
+			old.children = rt.reconcileChildren(old.children, next.el.children, old, old.hostNode, ctxValues, nil)
+		}
 		return old
 
 	case KindFragment:
@@ -401,6 +500,24 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 		old.node = next
 		old.ctxValues = childCtx
 		old.children = rt.reconcileChildren(old.children, next.provider.children, old, parentHost, childCtx, anchor)
+		return old
+
+	case KindErrorBoundary:
+		old.node = next
+		old.ctxValues = ctxValues
+		old.caughtErr = nil
+		var caught any
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					caught = r
+				}
+			}()
+			old.children = rt.reconcileChildren(old.children, next.boundary.children, old, parentHost, ctxValues, anchor)
+		}()
+		if caught != nil {
+			rt.tripBoundary(old, caught)
+		}
 		return old
 
 	case KindComponent:
@@ -581,7 +698,7 @@ func (rt *Runtime) moveFiberBefore(f *fiber, parentHost HostNode, anchor HostNod
 		if f.hostNode != nil {
 			rt.host.InsertBefore(parentHost, f.hostNode, anchor)
 		}
-	case KindFragment, KindContextProvider:
+	case KindFragment, KindContextProvider, KindErrorBoundary:
 		curAnchor := anchor
 		for i := len(f.children) - 1; i >= 0; i-- {
 			rt.moveFiberBefore(f.children[i], parentHost, curAnchor)
@@ -619,6 +736,32 @@ func (rt *Runtime) patchElement(f *fiber, next *Element) {
 
 	// Update event handlers in place without tearing down host listeners.
 	rt.patchEvents(f, next.events)
+	rt.bindRef(f, next.domRef)
+}
+
+func (rt *Runtime) bindRef(f *fiber, next *DOMRef) {
+	if f.domRef == next {
+		if next != nil {
+			next.host = rt.host
+			next.node = f.hostNode
+		}
+		return
+	}
+	if f.domRef != nil && rt.host.SameNode(f.domRef.node, f.hostNode) {
+		f.domRef.node = nil
+	}
+	f.domRef = next
+	if next != nil {
+		next.host = rt.host
+		next.node = f.hostNode
+	}
+}
+
+func (rt *Runtime) clearRef(f *fiber) {
+	if f.domRef != nil && rt.host.SameNode(f.domRef.node, f.hostNode) {
+		f.domRef.node = nil
+	}
+	f.domRef = nil
 }
 
 func (rt *Runtime) attachEvents(f *fiber, events []eventKV) {
@@ -710,6 +853,7 @@ func (rt *Runtime) unmountFiber(f *fiber) {
 			rt.host.RemoveChild(f.parentHost, f.hostNode)
 		}
 	case KindElement:
+		rt.clearRef(f)
 		rt.detachEvents(f)
 		for _, ch := range f.children {
 			rt.unmountSubtreeHooks(ch)
@@ -717,7 +861,7 @@ func (rt *Runtime) unmountFiber(f *fiber) {
 		if f.hostNode != nil {
 			rt.host.RemoveChild(f.parentHost, f.hostNode)
 		}
-	case KindFragment, KindContextProvider:
+	case KindFragment, KindContextProvider, KindErrorBoundary:
 		for _, ch := range f.children {
 			rt.unmountFiber(ch)
 		}
@@ -739,6 +883,7 @@ func (rt *Runtime) unmountSubtreeHooks(f *fiber) {
 			slot.cleanup = nil
 		}
 	}
+	rt.clearRef(f)
 	rt.detachEvents(f)
 	for _, ch := range f.children {
 		rt.unmountSubtreeHooks(ch)
@@ -755,7 +900,7 @@ func (f *fiber) firstHostNode() HostNode {
 	switch f.node.kind {
 	case KindText, KindElement:
 		return f.hostNode
-	case KindFragment, KindContextProvider:
+	case KindFragment, KindContextProvider, KindErrorBoundary:
 		for _, ch := range f.children {
 			if n := ch.firstHostNode(); n != nil {
 				return n
@@ -772,7 +917,7 @@ func nextHostAnchor(f *fiber) HostNode {
 	for curr.parent != nil {
 		p := curr.parent
 		switch p.node.kind {
-		case KindElement, KindFragment, KindContextProvider:
+		case KindElement, KindFragment, KindContextProvider, KindErrorBoundary:
 			found := false
 			for _, sib := range p.children {
 				if found {
@@ -798,7 +943,7 @@ func sameNodeType(a, b Node) bool {
 	}
 	switch a.kind {
 	case KindElement:
-		return a.el.tag == b.el.tag
+		return a.el.tag == b.el.tag && a.el.ns == b.el.ns
 	case KindComponent:
 		return a.comp.typeKey == b.comp.typeKey
 	case KindContextProvider:

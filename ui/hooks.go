@@ -10,6 +10,55 @@ type Ref[T any] struct {
 	Current T
 }
 
+// DOMRef holds a reference to a mounted DOM element (attached via ui.AttachRef).
+type DOMRef struct {
+	host Host
+	node HostNode
+}
+
+// Node returns the underlying HostNode (js.Value in browser WASM), or nil if unmounted.
+func (r *DOMRef) Node() HostNode {
+	if r == nil {
+		return nil
+	}
+	return r.node
+}
+
+// IsMounted reports whether this ref currently points to a live DOM element.
+func (r *DOMRef) IsMounted() bool {
+	return r != nil && r.node != nil
+}
+
+// Focus focuses the referenced DOM element if mounted.
+func (r *DOMRef) Focus() {
+	if r == nil || r.node == nil || r.host == nil {
+		return
+	}
+	if a, ok := r.host.(HostActions); ok {
+		a.Focus(r.node)
+	}
+}
+
+// Blur removes focus from the referenced DOM element if mounted.
+func (r *DOMRef) Blur() {
+	if r == nil || r.node == nil || r.host == nil {
+		return
+	}
+	if a, ok := r.host.(HostActions); ok {
+		a.Blur(r.node)
+	}
+}
+
+// ScrollIntoView scrolls the referenced DOM element into view if mounted.
+func (r *DOMRef) ScrollIntoView() {
+	if r == nil || r.node == nil || r.host == nil {
+		return
+	}
+	if a, ok := r.host.(HostActions); ok {
+		a.ScrollIntoView(r.node)
+	}
+}
+
 // Ctx is passed to every component render function and provides hooks as methods.
 type Ctx struct {
 	rt        *Runtime
@@ -152,6 +201,19 @@ func (c *Ctx) UseRef[T any](initial T) *Ref[T] {
 	ref, ok := raw.(*Ref[T])
 	if !ok {
 		panic(fmt.Sprintf("ui: hook order mismatch at slot %d (expected *Ref[%T], got %T)", c.cursor-1, initial, raw))
+	}
+	return ref
+}
+
+// UseDOMRef returns a stable DOMRef that can be bound to an element with ui.AttachRef.
+func (c *Ctx) UseDOMRef() *DOMRef {
+	if c.ssr {
+		return &DOMRef{}
+	}
+	raw := c.nextSlot(func() any { return &DOMRef{} })
+	ref, ok := raw.(*DOMRef)
+	if !ok {
+		panic(fmt.Sprintf("ui: hook order mismatch at slot %d (expected *DOMRef, got %T)", c.cursor-1, raw))
 	}
 	return ref
 }

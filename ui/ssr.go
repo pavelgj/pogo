@@ -93,9 +93,15 @@ func renderSSR(w io.Writer, n Node, ctxValues map[uint64]any) error {
 		if voidElements[el.tag] {
 			return nil
 		}
-		for _, ch := range el.children {
-			if err := renderSSR(w, ch, ctxValues); err != nil {
+		if el.hasRaw {
+			if _, err := io.WriteString(w, el.rawHTML); err != nil {
 				return err
+			}
+		} else {
+			for _, ch := range el.children {
+				if err := renderSSR(w, ch, ctxValues); err != nil {
+					return err
+				}
 			}
 		}
 		_, err := io.WriteString(w, "</"+el.tag+">")
@@ -117,6 +123,31 @@ func renderSSR(w io.Writer, n Node, ctxValues map[uint64]any) error {
 			}
 		}
 		return nil
+
+	case KindErrorBoundary:
+		// Buffer boundary children so a panic mid-render doesn't leak partial HTML.
+		var sub bytes.Buffer
+		var caught any
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					caught = r
+				}
+			}()
+			for _, ch := range n.boundary.children {
+				if err := renderSSR(&sub, ch, ctxValues); err != nil {
+					panic(err)
+				}
+			}
+		}()
+		if caught != nil {
+			if n.boundary.fallback != nil {
+				return renderSSR(w, n.boundary.fallback(caught), ctxValues)
+			}
+			return nil
+		}
+		_, err := w.Write(sub.Bytes())
+		return err
 
 	case KindComponent:
 		ctx := &Ctx{

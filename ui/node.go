@@ -10,6 +10,7 @@ const (
 	KindFragment
 	KindComponent
 	KindContextProvider
+	KindErrorBoundary
 )
 
 // Item is anything that can be passed to an element builder (child Node,
@@ -27,6 +28,30 @@ type Node struct {
 	children []Node
 	comp     *componentNode
 	provider *providerNode
+	boundary *boundaryNode
+}
+
+type boundaryNode struct {
+	fallback func(err any) Node
+	children []Node
+}
+
+// ErrorBoundary catches panics thrown while rendering descendant components
+// (on both SSR and client) and renders fallback(err) instead of crashing the app.
+func ErrorBoundary(fallback func(err any) Node, children ...Node) Node {
+	filtered := make([]Node, 0, len(children))
+	for _, ch := range children {
+		if ch.kind != KindEmpty {
+			filtered = append(filtered, ch)
+		}
+	}
+	return Node{
+		kind: KindErrorBoundary,
+		boundary: &boundaryNode{
+			fallback: fallback,
+			children: filtered,
+		},
+	}
 }
 
 // Kind returns the NodeKind of n.
@@ -69,12 +94,16 @@ type eventKV struct {
 // Attributes, props, and events are stored in small slices instead of maps because
 // most elements have 0-2 entries, avoiding per-element map allocations during renders.
 type Element struct {
-	tag      string
-	key      string
-	attrs    []attrKV
-	props    []propKV
-	events   []eventKV
-	children []Node
+	tag       string
+	ns        string
+	key       string
+	attrs     []attrKV
+	props     []propKV
+	events    []eventKV
+	children  []Node
+	rawHTML   string
+	hasRaw    bool
+	domRef    *DOMRef
 }
 
 // Tag returns the HTML tag name.

@@ -54,6 +54,22 @@ func (h *BrowserHost) CreateElement(tag string) HostNode {
 	return h.doc.Call("createElement", tag)
 }
 
+func (h *BrowserHost) CreateElementNS(ns, tag string) HostNode {
+	return h.doc.Call("createElementNS", ns, tag)
+}
+
+func (h *BrowserHost) Focus(node HostNode) {
+	node.(js.Value).Call("focus")
+}
+
+func (h *BrowserHost) Blur(node HostNode) {
+	node.(js.Value).Call("blur")
+}
+
+func (h *BrowserHost) ScrollIntoView(node HostNode) {
+	node.(js.Value).Call("scrollIntoView")
+}
+
 func (h *BrowserHost) CreateText(text string) HostNode {
 	return h.doc.Call("createTextNode", text)
 }
@@ -76,7 +92,7 @@ func (h *BrowserHost) SetText(node HostNode, text string) {
 
 func isDelegatedEvent(event string) bool {
 	switch event {
-	case "click", "input", "change", "keydown", "submit":
+	case "click", "input", "change", "keydown", "keyup", "submit":
 		return true
 	default:
 		return false
@@ -157,6 +173,8 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 	var val string
 	var checked bool
 	var key string
+	var button int
+	var ctrlKey, metaKey, shiftKey, altKey bool
 	if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
 		target := jsEvt.Get("target")
 		if !target.IsUndefined() && !target.IsNull() {
@@ -170,8 +188,23 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 		if k := jsEvt.Get("key"); k.Type() == js.TypeString {
 			key = k.String()
 		}
+		if b := jsEvt.Get("button"); b.Type() == js.TypeNumber {
+			button = b.Int()
+		}
+		if v := jsEvt.Get("ctrlKey"); v.Type() == js.TypeBoolean {
+			ctrlKey = v.Bool()
+		}
+		if v := jsEvt.Get("metaKey"); v.Type() == js.TypeBoolean {
+			metaKey = v.Bool()
+		}
+		if v := jsEvt.Get("shiftKey"); v.Type() == js.TypeBoolean {
+			shiftKey = v.Bool()
+		}
+		if v := jsEvt.Get("altKey"); v.Type() == js.TypeBoolean {
+			altKey = v.Bool()
+		}
 	}
-	return NewEvent(
+	evt := NewEvent(
 		event,
 		val,
 		checked,
@@ -188,6 +221,12 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 			}
 		},
 	)
+	evt.Button = button
+	evt.CtrlKey = ctrlKey
+	evt.MetaKey = metaKey
+	evt.ShiftKey = shiftKey
+	evt.AltKey = altKey
+	return evt
 }
 
 func (h *BrowserHost) InsertBefore(parent, child, before HostNode) {

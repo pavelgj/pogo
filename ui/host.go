@@ -8,6 +8,7 @@ type HostNode any
 // (via syscall/js) and in pure-Go unit tests (uitest).
 type Host interface {
 	CreateElement(tag string) HostNode
+	CreateElementNS(ns, tag string) HostNode
 	CreateText(text string) HostNode
 	SetAttr(node HostNode, name, value string)
 	RemoveAttr(node HostNode, name string)
@@ -27,4 +28,12 @@ type Host interface {
 	// ScheduleFlush schedules a batched re-render flush (e.g. queueMicrotask in browser,
 	// or synchronous callback in tests).
 	ScheduleFlush(fn func())
+}
+
+// HostActions is optionally implemented by Host drivers to support imperative
+// DOM element actions via DOMRef (Focus, Blur, ScrollIntoView).
+type HostActions interface {
+	Focus(node HostNode)
+	Blur(node HostNode)
+	ScrollIntoView(node HostNode)
 }

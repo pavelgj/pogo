@@ -158,3 +158,20 @@ func Checked(on bool) Item {
 		el.setProp("checked", on)
 	})
 }
+
+// UnsafeHTML sets raw, unescaped HTML inside an element (like React's dangerouslySetInnerHTML).
+// Only pass trusted or sanitized HTML.
+func UnsafeHTML(raw string) Item {
+	return itemFunc(func(el *Element) {
+		el.rawHTML = raw
+		el.hasRaw = true
+		el.setProp("innerHTML", raw)
+	})
+}
+
+// AttachRef binds a DOMRef (created via c.UseDOMRef()) to this element when mounted.
+func AttachRef(ref *DOMRef) Item {
+	return itemFunc(func(el *Element) {
+		el.domRef = ref
+	})
+}

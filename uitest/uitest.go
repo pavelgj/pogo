@@ -129,6 +129,12 @@ type Element struct {
 // Tag returns the lowercase HTML tag name.
 func (e *Element) Tag() string { return e.node.tag }
 
+// Namespace returns the element's XML namespace (e.g. ui.SVGNamespace), or "".
+func (e *Element) Namespace() string { return e.node.ns }
+
+// IsFocused reports whether this element currently holds focus (via DOMRef.Focus).
+func (e *Element) IsFocused() bool { return e.screen.host.focused == e.node }
+
 // Text returns the concatenated text content of this element.
 func (e *Element) Text() string {
 	var b strings.Builder

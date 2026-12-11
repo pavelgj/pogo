@@ -15,6 +15,7 @@ type listenerEntry struct {
 
 type memNode struct {
 	tag       string // empty for text nodes
+	ns        string
 	text      string
 	attrs     map[string]string
 	props     map[string]any
@@ -27,6 +28,7 @@ type memHost struct {
 	nextListenerID int
 	batchDepth     int
 	pendingFlushes []func()
+	focused        *memNode
 }
 
 func newMemHost() *memHost {
@@ -41,6 +43,28 @@ func (h *memHost) CreateElement(tag string) ui.HostNode {
 		listeners: make(map[string][]listenerEntry),
 	}
 }
+
+func (h *memHost) CreateElementNS(ns, tag string) ui.HostNode {
+	return &memNode{
+		tag:       strings.ToLower(tag),
+		ns:        ns,
+		attrs:     make(map[string]string),
+		props:     make(map[string]any),
+		listeners: make(map[string][]listenerEntry),
+	}
+}
+
+func (h *memHost) Focus(node ui.HostNode) {
+	h.focused = node.(*memNode)
+}
+
+func (h *memHost) Blur(node ui.HostNode) {
+	if h.focused == node.(*memNode) {
+		h.focused = nil
+	}
+}
+
+func (h *memHost) ScrollIntoView(ui.HostNode) {}
 
 func (h *memHost) CreateText(text string) ui.HostNode {
 	return &memNode{text: text}
@@ -64,6 +88,12 @@ func (h *memHost) SetProp(node ui.HostNode, name string, value any) {
 		n.props = make(map[string]any)
 	}
 	n.props[name] = value
+	if name == "innerHTML" {
+		if raw, ok := value.(string); ok {
+			n.children = nil
+			parseSSRHTML(n, raw)
+		}
+	}
 }
 
 func (h *memHost) SetText(node ui.HostNode, text string) {
