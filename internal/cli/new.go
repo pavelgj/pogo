@@ -1,8 +1,9 @@
-package main
+package cli
 
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -56,17 +57,19 @@ func runNewCmd(args []string) error {
 		mod = filepath.Base(absTarget)
 	}
 
-	replaceLine := ""
+	var goMod string
 	if pogoDir != "" {
 		absPogo, err := filepath.Abs(pogoDir)
 		if err != nil {
 			return err
 		}
-		replaceLine = fmt.Sprintf("\nreplace github.com/pavelgj/pogo => %s\n", absPogo)
+		goMod = fmt.Sprintf("module %s\n\ngo 1.27.0\n\nrequire github.com/pavelgj/pogo v0.0.0\n\nreplace github.com/pavelgj/pogo => %s\n", mod, absPogo)
+	} else {
+		goMod = fmt.Sprintf("module %s\n\ngo 1.27.0\n", mod)
 	}
 
 	files := map[string]string{
-		"go.mod": fmt.Sprintf("module %s\n\ngo 1.27.0\n\nrequire github.com/pavelgj/pogo v0.0.0\n%s", mod, replaceLine),
+		"go.mod": goMod,
 		"pogo.json": `{
   "server": "./cmd/server",
   "client": "./cmd/client",
@@ -189,6 +192,15 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Created new pogo app in %s\n\nNext steps:\n  cd %s\n  pogo dev\n", targetDir, strings.TrimSpace(targetDir))
+	if pogoDir == "" {
+		// Resolve latest github.com/pavelgj/pogo dependency and populate go.sum.
+		tidy := exec.Command("go", "mod", "tidy")
+		tidy.Dir = absTarget
+		if out, err := tidy.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "note: `go mod tidy` did not finish (%v):\n%s\nRun `cd %s && go mod tidy` manually.\n", err, strings.TrimSpace(string(out)), targetDir)
+		}
+	}
+
+	fmt.Printf("Created new pogo app in %s\n\nNext steps:\n  cd %s\n  go run github.com/pavelgj/pogo@latest dev\n", targetDir, strings.TrimSpace(targetDir))
 	return nil
 }

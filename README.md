@@ -19,36 +19,33 @@ A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node
 
 ## Quickstart
 
-Install the CLI (or run directly from a clone via `go run ./cmd/pogo`):
+Try it without installing anything (requires Go 1.27+):
 
 ```bash
-go install github.com/pavelgj/pogo/cmd/pogo@latest
+go run github.com/pavelgj/pogo@latest new my-app
+cd my-app
+go run github.com/pavelgj/pogo@latest dev
 ```
 
-Run all pure-Go unit, component, hydration, and mocked-RPC tests:
+Or install the `pogo` CLI globally:
 
 ```bash
-go run ./cmd/pogo test -v ./...
+go install github.com/pavelgj/pogo@latest
 ```
 
-Start the dev server (uses standard Go for ~170ms warm WASM rebuilds):
+From a local clone of this repo:
 
 ```bash
-go run ./cmd/pogo dev --dir ./examples/demo
+# Run all pure-Go unit, component, hydration, and mocked-RPC tests
+go run . test -v ./...
+
+# Start the demo dev server (uses standard Go for ~170ms warm WASM rebuilds)
+go run . dev --dir ./examples/demo
 # open http://localhost:3000
-```
 
-Build an optimized production bundle with TinyGo and inspect package sizes:
-
-```bash
-go run ./cmd/pogo build --dir ./examples/demo --compiler tinygo --analyze
+# Build an optimized production bundle with TinyGo and inspect package sizes
+go run . build --dir ./examples/demo --compiler tinygo --analyze
 ./examples/demo/dist/server
-```
-
-Scaffold a new project:
-
-```bash
-go run ./cmd/pogo new ./my-app --pogo-dir .
 ```
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)

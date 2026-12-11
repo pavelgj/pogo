@@ -1,0 +1,120 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+type Config struct {
+	Server   string `json:"server"`
+	Client   string `json:"client"`
+	Public   string `json:"public"`
+	Out      string `json:"out"`
+	Addr     string `json:"addr"`
+	Compiler string `json:"compiler"`
+}
+
+func loadConfig(dir string) (Config, error) {
+	cfg := Config{
+		Server:   "./cmd/server",
+		Client:   "./cmd/client",
+		Public:   "./public",
+		Out:      "./dist",
+		Addr:     ":3000",
+		Compiler: "go",
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "pogo.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse pogo.json: %w", err)
+	}
+	return cfg, nil
+}
+
+// Main runs the pogo CLI using os.Args.
+func Main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "new":
+		err = runNewCmd(args)
+	case "dev":
+		err = runDevCmd(args)
+	case "build":
+		err = runBuildCmd(args)
+	case "test":
+		err = runTestCmd(args)
+	case "-h", "--help", "help":
+		usage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
+		usage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pogo %s: %v\n", cmd, err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Println(`pogo - 100% Go full-stack framework CLI
+
+Usage:
+  pogo new   <dir> [--module name] [--pogo-dir path]
+  pogo dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
+  pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--analyze]
+  pogo test  [--dir .] [go test args...]`)
+}
+
+func runTestCmd(args []string) error {
+	dir := "."
+	var pass []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--dir" || a == "-dir" {
+			if i+1 >= len(args) {
+				return fmt.Errorf("--dir requires a path")
+			}
+			dir = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--dir="); ok {
+			dir = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-dir="); ok {
+			dir = v
+			continue
+		}
+		pass = append(pass, a)
+	}
+	testArgs := append([]string{"test"}, pass...)
+	if len(pass) == 0 {
+		testArgs = append(testArgs, "./...")
+	}
+	cmd := exec.Command("go", testArgs...)
+	cmd.Dir = dir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
