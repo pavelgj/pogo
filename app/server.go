@@ -285,8 +285,18 @@ func (s *Server) handleDistAsset(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(name, ".wasm") {
 		w.Header().Set("Content-Type", "application/wasm")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		// Serve pre-compressed .wasm.gz when supported by the browser.
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Vary", "Accept-Encoding")
+		accept := r.Header.Get("Accept-Encoding")
+		// Prefer pre-compressed brotli over gzip when supported by the browser.
+		if strings.Contains(accept, "br") {
+			brPath := fullPath + ".br"
+			if _, err := os.Stat(brPath); err == nil {
+				w.Header().Set("Content-Encoding", "br")
+				http.ServeFile(w, r, brPath)
+				return
+			}
+		}
+		if strings.Contains(accept, "gzip") {
 			gzPath := fullPath + ".gz"
 			if _, err := os.Stat(gzPath); err == nil {
 				w.Header().Set("Content-Encoding", "gzip")

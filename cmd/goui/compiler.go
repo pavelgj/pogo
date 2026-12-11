@@ -30,7 +30,9 @@ func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
 		}
 		args := []string{"build", "-target", "wasm"}
 		if prod {
-			args = append(args, "-no-debug")
+			args = append(args, "-opt=z", "-no-debug", "-panic=trap")
+		} else {
+			args = append(args, "-opt=1")
 		}
 		args = append(args, "-o", outPath, clientPkg)
 		cmd = exec.Command("tinygo", args...)
@@ -44,6 +46,29 @@ func buildWASM(dir, clientPkg, outPath, compiler string, prod bool) error {
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("client wasm build failed:\n%s", strings.TrimSpace(out.String()))
+	}
+	// Run Binaryen's wasm-opt -Oz on TinyGo prod bundles when installed.
+	// Only enable browser-universal WASM features (avoid --all-features, which can emit
+	// experimental opcodes rejected by V8/browsers).
+	if prod && compiler == "tinygo" {
+		if wasmOpt, err := exec.LookPath("wasm-opt"); err == nil {
+			optOut := outPath + ".opt"
+			optCmd := exec.Command(wasmOpt, "-Oz",
+				"--enable-bulk-memory",
+				"--enable-sign-ext",
+				"--enable-mutable-globals",
+				"--enable-nontrapping-float-to-int",
+				outPath, "-o", optOut,
+			)
+			var optBuf bytes.Buffer
+			optCmd.Stdout = &optBuf
+			optCmd.Stderr = &optBuf
+			if err := optCmd.Run(); err == nil {
+				_ = os.Rename(optOut, outPath)
+			} else {
+				_ = os.Remove(optOut)
+			}
+		}
 	}
 	return nil
 }

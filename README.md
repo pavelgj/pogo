@@ -35,7 +35,9 @@ go run ./cmd/goui build --dir ./examples/demo
 
 ## TinyGo notes
 
-Standard Go WASM (`--compiler=go`) builds fast and supports the full stdlib, producing a ~1.34 MB gzipped bundle for the demo app. For smaller bundles, `goui dev` and `goui build` accept `--compiler=tinygo` (requires TinyGo 0.42+ for Go 1.27 generic methods):
+Recommended workflow: use standard Go in dev (`--compiler=go`, ~230ms warm rebuilds) and TinyGo for prod builds (`--compiler=tinygo`, requires TinyGo 0.42+ for Go 1.27 generic methods).
+
+When `wasm-opt` (Binaryen) and `brotli` are in `PATH`, `goui build --compiler=tinygo` automatically runs `wasm-opt -Oz` and pre-compresses `.wasm.br` alongside `.wasm.gz`, and `app.Server` serves `Content-Encoding: br` automatically.
 
 - Client `rpc` and `app` code uses browser `fetch` via `syscall/js` instead of `net/http`.
 - Components can optionally be registered with `ui.Define` for reflection-free component identity.

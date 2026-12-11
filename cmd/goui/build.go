@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,6 +73,7 @@ func runBuildCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	wasmBrSize := brotliFileIfAvailable(wasmFinal, wasmFinal+".br")
 
 	// 2. Copy and content-hash wasm_exec.js.
 	wasmExecSrc, err := findWasmExec(cfg.Compiler)
@@ -124,7 +126,11 @@ func runBuildCmd(args []string) error {
 	}
 
 	fmt.Printf("goui build complete in %s (compiler=%s)\n\n", time.Since(start).Round(time.Millisecond), cfg.Compiler)
-	fmt.Printf("  %-34s %10s  (gzip: %s)\n", "_goui/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
+	if wasmBrSize > 0 {
+		fmt.Printf("  %-34s %10s  (gzip: %s, brotli: %s)\n", "_goui/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize), formatBytes(wasmBrSize))
+	} else {
+		fmt.Printf("  %-34s %10s  (gzip: %s)\n", "_goui/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
+	}
 	fmt.Printf("  %-34s %10s\n", "_goui/"+execFilename, formatBytes(execSize))
 	fmt.Printf("  %-34s %10s\n", "server", formatBytes(serverInfo.Size()))
 	for orig, hashed := range manifest.AssetMap {
@@ -225,6 +231,23 @@ func gzipFile(src, dst string) (int64, error) {
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+func brotliFileIfAvailable(src, dst string) int64 {
+	brBin, err := exec.LookPath("brotli")
+	if err != nil {
+		return 0
+	}
+	cmd := exec.Command(brBin, "-q", "11", "-f", "-o", dst, src)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(dst)
+		return 0
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 func formatBytes(n int64) string {
