@@ -2,11 +2,11 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 type Config struct {
@@ -82,18 +82,34 @@ Usage:
 }
 
 func runTestCmd(args []string) error {
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	dir := fs.String("dir", ".", "project directory")
-	// Stop parsing at the first non-flag or pass remaining args to `go test`.
-	if err := fs.Parse(args); err != nil {
-		return err
+	dir := "."
+	var pass []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--dir" || a == "-dir" {
+			if i+1 >= len(args) {
+				return fmt.Errorf("--dir requires a path")
+			}
+			dir = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--dir="); ok {
+			dir = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-dir="); ok {
+			dir = v
+			continue
+		}
+		pass = append(pass, a)
 	}
-	testArgs := append([]string{"test"}, fs.Args()...)
-	if len(fs.Args()) == 0 {
+	testArgs := append([]string{"test"}, pass...)
+	if len(pass) == 0 {
 		testArgs = append(testArgs, "./...")
 	}
 	cmd := exec.Command("go", testArgs...)
-	cmd.Dir = *dir
+	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()

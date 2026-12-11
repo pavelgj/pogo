@@ -88,7 +88,7 @@ func runDevCmd(args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("goui dev server ready at http://localhost%s (watching %s)", normalizeDisplayAddr(cfg.Addr), watchRoot)
+	log.Printf("goui dev server ready at %s (watching %s)", formatDevURL(cfg.Addr), watchRoot)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -391,11 +391,11 @@ func waitForTCP(addr string, timeout time.Duration) error {
 	return fmt.Errorf("timeout waiting for %s", addr)
 }
 
-func normalizeDisplayAddr(addr string) string {
+func formatDevURL(addr string) string {
 	if strings.HasPrefix(addr, ":") {
-		return addr
+		return "http://localhost" + addr
 	}
-	return "/" + addr
+	return "http://" + addr
 }
 
 type sseEvent struct {
