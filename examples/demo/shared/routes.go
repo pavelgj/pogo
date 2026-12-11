@@ -1,0 +1,57 @@
+package shared
+
+import (
+	"goui/app"
+	"goui/rpc"
+)
+
+// Domain types shared directly between Go server and Go WASM client.
+
+type Todo struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Done  bool   `json:"done"`
+}
+
+type HomeProps struct {
+	InitialCount int    `json:"initialCount"`
+	ServerTime   string `json:"serverTime"`
+}
+
+type TodosProps struct {
+	Items []Todo `json:"items"`
+}
+
+type AboutProps struct {
+	GoVersion string `json:"goVersion"`
+}
+
+// Page routes shared between SSR server and client-side router.
+var (
+	HomeRoute  = app.DefineRoute("/", "Home - goui", HomePage)
+	TodosRoute = app.DefineRoute("/todos", "Todos - goui", TodosPage)
+	AboutRoute = app.DefineRoute("/about", "About - goui", AboutPage)
+)
+
+// Typed RPC endpoints shared between server handlers and client fetch calls.
+type CreateTodoReq struct {
+	Title string `json:"title"`
+}
+
+type ToggleTodoReq struct {
+	ID string `json:"id"`
+}
+
+type DeleteTodoReq struct {
+	ID string `json:"id"`
+}
+
+type DeleteTodoResp struct {
+	Deleted bool `json:"deleted"`
+}
+
+var (
+	CreateTodoRPC = rpc.Define[CreateTodoReq, Todo]("POST", "/api/todos")
+	ToggleTodoRPC = rpc.Define[ToggleTodoReq, Todo]("POST", "/api/todos/toggle")
+	DeleteTodoRPC = rpc.Define[DeleteTodoReq, DeleteTodoResp]("POST", "/api/todos/delete")
+)
