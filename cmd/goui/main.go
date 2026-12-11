@@ -1,0 +1,100 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+type Config struct {
+	Server   string `json:"server"`
+	Client   string `json:"client"`
+	Public   string `json:"public"`
+	Out      string `json:"out"`
+	Addr     string `json:"addr"`
+	Compiler string `json:"compiler"`
+}
+
+func loadConfig(dir string) (Config, error) {
+	cfg := Config{
+		Server:   "./cmd/server",
+		Client:   "./cmd/client",
+		Public:   "./public",
+		Out:      "./dist",
+		Addr:     ":3000",
+		Compiler: "go",
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "goui.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse goui.json: %w", err)
+	}
+	return cfg, nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "dev":
+		err = runDevCmd(args)
+	case "build":
+		err = runBuildCmd(args)
+	case "test":
+		err = runTestCmd(args)
+	case "-h", "--help", "help":
+		usage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
+		usage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "goui %s: %v\n", cmd, err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Println(`goui - 100% Go full-stack framework CLI
+
+Usage:
+  goui dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
+  goui build [--dir .] [--out ./dist] [--compiler go|tinygo]
+  goui test  [--dir .] [go test args...]`)
+}
+
+func runTestCmd(args []string) error {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "project directory")
+	// Stop parsing at the first non-flag or pass remaining args to `go test`.
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	testArgs := append([]string{"test"}, fs.Args()...)
+	if len(fs.Args()) == 0 {
+		testArgs = append(testArgs, "./...")
+	}
+	cmd := exec.Command("go", testArgs...)
+	cmd.Dir = *dir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}

@@ -65,6 +65,15 @@ func NewServer(cfg ServerConfig) *Server {
 	if !cfg.DevMode {
 		cfg.DevMode = os.Getenv("GOUI_DEV") == "1"
 	}
+	// Auto-detect dist dir next to the built server binary (e.g. running ./dist/server directly).
+	if !cfg.DevMode && cfg.DistDir == "" {
+		if exe, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exe)
+			if _, err := os.Stat(filepath.Join(exeDir, "manifest.json")); err == nil {
+				cfg.DistDir = exeDir
+			}
+		}
+	}
 
 	s := &Server{
 		cfg: cfg,

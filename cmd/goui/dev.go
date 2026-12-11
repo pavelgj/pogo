@@ -1,0 +1,463 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"html"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func runDevCmd(args []string) error {
+	fsFlags := flag.NewFlagSet("dev", flag.ContinueOnError)
+	dir := fsFlags.String("dir", ".", "project directory")
+	addrOverride := fsFlags.String("addr", "", "dev server listen address")
+	compilerOverride := fsFlags.String("compiler", "", "wasm compiler: go or tinygo")
+	if err := fsFlags.Parse(args); err != nil {
+		return err
+	}
+
+	absDir, err := filepath.Abs(*dir)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadConfig(absDir)
+	if err != nil {
+		return err
+	}
+	if *addrOverride != "" {
+		cfg.Addr = *addrOverride
+	}
+	if *compilerOverride != "" {
+		cfg.Compiler = *compilerOverride
+	}
+
+	wasmExecPath, err := findWasmExec(cfg.Compiler)
+	if err != nil {
+		return err
+	}
+
+	devTmpDir := filepath.Join(absDir, ".goui", "dev")
+	if err := os.MkdirAll(devTmpDir, 0o755); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runner := &devRunner{
+		dir:          absDir,
+		cfg:          cfg,
+		tmpDir:       devTmpDir,
+		wasmPath:     filepath.Join(devTmpDir, "app.wasm"),
+		serverBin:    filepath.Join(devTmpDir, "server"),
+		wasmExecPath: wasmExecPath,
+		hub:          newSSEHub(),
+	}
+	defer runner.stopApp()
+
+	// Initial build + boot.
+	runner.rebuild(true)
+
+	// Start file watcher (watches both project dir and workspace module root if parent).
+	watchRoot := findModuleRoot(absDir)
+	go runner.watchLoop(ctx, watchRoot)
+
+	srv := &http.Server{
+		Addr:    cfg.Addr,
+		Handler: runner.handler(),
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("goui dev server ready at http://localhost%s (watching %s)", normalizeDisplayAddr(cfg.Addr), watchRoot)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+type devRunner struct {
+	dir          string
+	cfg          Config
+	tmpDir       string
+	wasmPath     string
+	serverBin    string
+	wasmExecPath string
+	hub          *sseHub
+
+	mu           sync.RWMutex
+	appCmd       *exec.Cmd
+	appTarget    *url.URL
+	proxy        *httputil.ReverseProxy
+	lastBuildErr string
+}
+
+func (r *devRunner) rebuild(compileGo bool) {
+	start := time.Now()
+	if !compileGo {
+		r.hub.broadcast("reload", "asset")
+		log.Printf("reloaded static asset")
+		return
+	}
+
+	var wg sync.WaitGroup
+	var wasmErr, srvErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		wasmErr = buildWASM(r.dir, r.cfg.Client, r.wasmPath, r.cfg.Compiler, false)
+	}()
+	go func() {
+		defer wg.Done()
+		srvErr = buildServer(r.dir, r.cfg.Server, r.serverBin, false)
+	}()
+	wg.Wait()
+
+	var errMsgs []string
+	if wasmErr != nil {
+		errMsgs = append(errMsgs, wasmErr.Error())
+	}
+	if srvErr != nil {
+		errMsgs = append(errMsgs, srvErr.Error())
+	}
+	if len(errMsgs) > 0 {
+		combined := strings.Join(errMsgs, "\n\n")
+		r.mu.Lock()
+		r.lastBuildErr = combined
+		r.mu.Unlock()
+		log.Printf("build failed:\n%s", combined)
+		r.hub.broadcast("build_error", combined)
+		return
+	}
+
+	if err := r.restartApp(); err != nil {
+		r.mu.Lock()
+		r.lastBuildErr = err.Error()
+		r.mu.Unlock()
+		log.Printf("failed to start app server: %v", err)
+		r.hub.broadcast("build_error", err.Error())
+		return
+	}
+
+	r.mu.Lock()
+	r.lastBuildErr = ""
+	r.mu.Unlock()
+	log.Printf("rebuilt and restarted in %s", time.Since(start).Round(time.Millisecond))
+	r.hub.broadcast("reload", "ok")
+}
+
+func (r *devRunner) restartApp() error {
+	r.stopApp()
+
+	port, err := pickFreePort()
+	if err != nil {
+		return err
+	}
+	appAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	pubDir := r.cfg.Public
+	if !filepath.IsAbs(pubDir) {
+		pubDir = filepath.Join(r.dir, pubDir)
+	}
+
+	cmd := exec.Command(r.serverBin)
+	cmd.Dir = r.dir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(),
+		"GOUI_ADDR="+appAddr,
+		"GOUI_DEV=1",
+		"GOUI_PUBLIC_DIR="+pubDir,
+	)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	if err := waitForTCP(appAddr, 5*time.Second); err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		return fmt.Errorf("app server did not become ready on %s: %w", appAddr, err)
+	}
+
+	target, _ := url.Parse("http://" + appAddr)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+
+	r.mu.Lock()
+	r.appCmd = cmd
+	r.appTarget = target
+	r.proxy = proxy
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *devRunner) stopApp() {
+	r.mu.Lock()
+	cmd := r.appCmd
+	r.appCmd = nil
+	r.mu.Unlock()
+
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		_, _ = cmd.Process.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}
+
+func (r *devRunner) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_goui/events", r.hub.serveHTTP)
+	mux.HandleFunc("GET /_goui/app.wasm", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/wasm")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, req, r.wasmPath)
+	})
+	mux.HandleFunc("GET /_goui/wasm_exec.js", func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, req, r.wasmExecPath)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+		r.mu.RLock()
+		buildErr := r.lastBuildErr
+		proxy := r.proxy
+		r.mu.RUnlock()
+
+		if buildErr != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprintf(w, `<!doctype html><html><body style="margin:0;background:#0f1115;color:#f87171;font:14px/1.5 ui-monospace,monospace;padding:24px;"><pre>goui build error:
+
+%s</pre><script>
+const es = new EventSource("/_goui/events");
+es.addEventListener("reload", () => location.reload());
+</script></body></html>`, html.EscapeString(buildErr))
+			return
+		}
+		if proxy == nil {
+			http.Error(w, "dev server starting...", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	})
+	return mux
+}
+
+func (r *devRunner) watchLoop(ctx context.Context, root string) {
+	prev := snapshotTree(root)
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			curr := snapshotTree(root)
+			changed, goChanged := diffSnapshots(prev, curr)
+			if len(changed) > 0 {
+				prev = curr
+				log.Printf("changed: %s", strings.Join(changed, ", "))
+				r.rebuild(goChanged)
+			}
+		}
+	}
+}
+
+type fileSig struct {
+	modTime int64
+	size    int64
+}
+
+func snapshotTree(root string) map[string]fileSig {
+	out := make(map[string]fileSig)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if name == ".git" || name == ".goui" || name == "dist" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !isWatchedFile(name) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		out[rel] = fileSig{modTime: info.ModTime().UnixNano(), size: info.Size()}
+		return nil
+	})
+	return out
+}
+
+func diffSnapshots(prev, curr map[string]fileSig) (changed []string, goChanged bool) {
+	for path, sig := range curr {
+		if old, ok := prev[path]; !ok || old != sig {
+			changed = append(changed, path)
+			if strings.HasSuffix(path, ".go") || path == "go.mod" {
+				goChanged = true
+			}
+		}
+	}
+	for path := range prev {
+		if _, ok := curr[path]; !ok {
+			changed = append(changed, path)
+			if strings.HasSuffix(path, ".go") || path == "go.mod" {
+				goChanged = true
+			}
+		}
+	}
+	return changed, goChanged
+}
+
+func isWatchedFile(name string) bool {
+	if name == "go.mod" || name == "goui.json" {
+		return true
+	}
+	switch filepath.Ext(name) {
+	case ".go", ".css", ".html", ".svg", ".js":
+		return true
+	default:
+		return false
+	}
+}
+
+func findModuleRoot(start string) string {
+	dir := start
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return start
+		}
+		dir = parent
+	}
+}
+
+func pickFreePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+func waitForTCP(addr string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("timeout waiting for %s", addr)
+}
+
+func normalizeDisplayAddr(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return addr
+	}
+	return "/" + addr
+}
+
+type sseEvent struct {
+	name string
+	data string
+}
+
+type sseHub struct {
+	mu      sync.Mutex
+	clients map[chan sseEvent]struct{}
+}
+
+func newSSEHub() *sseHub {
+	return &sseHub{clients: make(map[chan sseEvent]struct{})}
+}
+
+func (h *sseHub) broadcast(name, data string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ev := sseEvent{name: name, data: data}
+	for ch := range h.clients {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func (h *sseHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch := make(chan sseEvent, 4)
+	h.mu.Lock()
+	h.clients[ch] = struct{}{}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.clients, ch)
+		h.mu.Unlock()
+	}()
+
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			_, _ = fmt.Fprintf(w, "event: %s\n", ev.name)
+			for _, line := range strings.Split(ev.data, "\n") {
+				_, _ = fmt.Fprintf(w, "data: %s\n", line)
+			}
+			_, _ = fmt.Fprint(w, "\n")
+			flusher.Flush()
+		}
+	}
+}
