@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"goui/rpc"
@@ -21,12 +23,14 @@ import (
 
 // ServerConfig configures the full-stack SSR and API HTTP server.
 type ServerConfig struct {
-	Addr        string
-	Layout      LayoutFunc
-	Stylesheets []string
-	PublicDir   string
-	DistDir     string
-	DevMode     bool
+	Addr         string
+	Layout       LayoutFunc
+	Stylesheets  []string
+	PublicDir    string
+	DistDir      string
+	DevMode      bool
+	NotFoundView func(c *ui.Ctx, path string) ui.Node
+	ErrorView    func(c *ui.Ctx, status int, msg string) ui.Node
 }
 
 type paramsCtxKey struct{}
@@ -40,16 +44,17 @@ func Param(r *http.Request, name string) string {
 type serverRoute struct {
 	pattern string
 	title   string
-	load    func(ctx context.Context, r *http.Request) (propsJSON wire.RawMessage, node ui.Node, err error)
+	load    func(ctx context.Context, r *http.Request) (propsJSON wire.RawMessage, head Head, node ui.Node, err error)
 }
 
 // Server serves SSR HTML pages, /_goui/data navigation payloads, typed RPC endpoints,
 // and static/WASM assets.
 type Server struct {
-	cfg      ServerConfig
-	mux      *http.ServeMux
-	routes   []serverRoute
-	manifest Manifest
+	cfg         ServerConfig
+	mux         *http.ServeMux
+	middlewares []func(http.Handler) http.Handler
+	routes      []serverRoute
+	manifest    Manifest
 }
 
 // NewServer creates a Server with sensible defaults read from GOUI_* environment variables.
@@ -66,7 +71,6 @@ func NewServer(cfg ServerConfig) *Server {
 	if !cfg.DevMode {
 		cfg.DevMode = os.Getenv("GOUI_DEV") == "1"
 	}
-	// Auto-detect dist dir next to the built server binary (e.g. running ./dist/server directly).
 	if !cfg.DevMode && cfg.DistDir == "" {
 		if exe, err := os.Executable(); err == nil {
 			exeDir := filepath.Dir(exe)
@@ -85,7 +89,6 @@ func NewServer(cfg ServerConfig) *Server {
 		},
 	}
 
-	// Load production asset manifest when running a built bundle.
 	if !cfg.DevMode && cfg.DistDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(cfg.DistDir, "manifest.json")); err == nil {
 			_ = json.Unmarshal(raw, &s.manifest)
@@ -102,31 +105,52 @@ func NewServer(cfg ServerConfig) *Server {
 	return s
 }
 
-// Mux returns the underlying ServeMux for custom HTTP routes or middleware.
+// Use appends HTTP middleware around the server handler (applied in registration order).
+func (s *Server) Use(mw func(http.Handler) http.Handler) {
+	if mw != nil {
+		s.middlewares = append(s.middlewares, mw)
+	}
+}
+
+// Mux returns the underlying ServeMux for custom HTTP routes.
 func (s *Server) Mux() *http.ServeMux { return s.mux }
 
-// Handler returns the server's root http.Handler (useful with httptest.NewServer).
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler returns the server's root http.Handler with all registered middleware applied.
+func (s *Server) Handler() http.Handler {
+	var h http.Handler = s.mux
+	for i := len(s.middlewares) - 1; i >= 0; i-- {
+		h = s.middlewares[i](h)
+	}
+	return h
+}
 
 // HandleRoute registers an SSR page route and its typed server loader.
 func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Context, *http.Request) (P, error)) {
 	s.routes = append(s.routes, serverRoute{
 		pattern: route.Pattern,
 		title:   route.Title,
-		load: func(ctx context.Context, r *http.Request) (wire.RawMessage, ui.Node, error) {
+		load: func(ctx context.Context, r *http.Request) (wire.RawMessage, Head, ui.Node, error) {
 			var props P
 			if load != nil {
 				var err error
 				props, err = load(ctx, r)
 				if err != nil {
-					return nil, ui.Empty(), err
+					return nil, Head{}, ui.Empty(), err
 				}
+			}
+			head := Head{Title: route.Title}
+			if route.HeadFn != nil {
+				h := route.HeadFn(props)
+				if h.Title == "" {
+					h.Title = route.Title
+				}
+				head = h
 			}
 			raw, err := json.Marshal(props)
 			if err != nil {
-				return nil, ui.Empty(), fmt.Errorf("marshal route props: %w", err)
+				return nil, Head{}, ui.Empty(), fmt.Errorf("marshal route props: %w", err)
 			}
-			return raw, ui.C(route.View, props), nil
+			return raw, head, ui.C(route.View, props), nil
 		},
 	})
 }
@@ -139,7 +163,7 @@ func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(co
 // ListenAndServe starts the HTTP server on ServerConfig.Addr.
 func (s *Server) ListenAndServe() error {
 	log.Printf("goui server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
-	return http.ListenAndServe(s.cfg.Addr, s.mux)
+	return http.ListenAndServe(s.cfg.Addr, s.Handler())
 }
 
 func (s *Server) match(path string) (*serverRoute, map[string]string) {
@@ -152,23 +176,45 @@ func (s *Server) match(path string) (*serverRoute, map[string]string) {
 }
 
 func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
-	targetPath := cleanPath(r.URL.Query().Get("path"))
+	rawTarget := r.URL.Query().Get("path")
+	targetPath, rawQuery := SplitURL(rawTarget)
 	route, params := s.match(targetPath)
 	if route == nil {
 		http.Error(w, "route not found", http.StatusNotFound)
 		return
 	}
-	reqCtx := context.WithValue(r.Context(), paramsCtxKey{}, params)
-	rawProps, _, err := route.load(reqCtx, r.WithContext(reqCtx))
+
+	// Clone request with target path + query so loaders read r.URL.Query() identically
+	// during both initial SSR and client-side navigation.
+	reqCopy := r.Clone(context.WithValue(r.Context(), paramsCtxKey{}, params))
+	reqCopy.URL.Path = targetPath
+	reqCopy.URL.RawQuery = rawQuery
+
+	rawProps, head, _, err := route.load(reqCopy.Context(), reqCopy)
 	if err != nil {
+		var redir *RedirectError
+		if errors.As(err, &redir) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
+			return
+		}
+		var routeErr *RouteError
+		if errors.As(err, &routeErr) {
+			http.Error(w, routeErr.Error(), routeErr.Status)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
 	payload := PageData{
-		Path:   targetPath,
-		Title:  route.title,
-		Params: params,
-		Props:  rawProps,
+		Path:     targetPath,
+		RawQuery: rawQuery,
+		Title:    head.Title,
+		Head:     head,
+		Params:   params,
+		Props:    rawProps,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -181,16 +227,31 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetPath := cleanPath(r.URL.Path)
+	rawQuery := r.URL.RawQuery
 	route, params := s.match(targetPath)
 	if route == nil {
-		http.NotFound(w, r)
+		s.renderErrorPage(w, http.StatusNotFound, targetPath, rawQuery, "Page not found")
 		return
 	}
 
 	reqCtx := context.WithValue(r.Context(), paramsCtxKey{}, params)
-	rawProps, pageNode, err := route.load(reqCtx, r.WithContext(reqCtx))
+	rawProps, head, pageNode, err := route.load(reqCtx, r.WithContext(reqCtx))
 	if err != nil {
-		http.Error(w, "loader error: "+err.Error(), http.StatusInternalServerError)
+		var redir *RedirectError
+		if errors.As(err, &redir) {
+			code := redir.Code
+			if code < 300 || code >= 400 {
+				code = http.StatusFound
+			}
+			http.Redirect(w, r, redir.Location, code)
+			return
+		}
+		var routeErr *RouteError
+		if errors.As(err, &routeErr) {
+			s.renderErrorPage(w, routeErr.Status, targetPath, rawQuery, routeErr.Error())
+			return
+		}
+		s.renderErrorPage(w, http.StatusInternalServerError, targetPath, rawQuery, err.Error())
 		return
 	}
 
@@ -200,37 +261,93 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		rootContent = ui.C(s.cfg.Layout, keyedPage)
 	}
 	tree := RouterContext.Provide(RouterState{
-		Path:   targetPath,
-		Params: params,
+		Path:     targetPath,
+		RawQuery: rawQuery,
+		Query:    ParseQuery(rawQuery),
+		Params:   params,
 	}, rootContent)
 
 	ssrHTML := ui.RenderToString(tree)
 
 	pageData := PageData{
-		Path:   targetPath,
-		Title:  route.title,
-		Params: params,
-		Props:  rawProps,
+		Path:     targetPath,
+		RawQuery: rawQuery,
+		Title:    head.Title,
+		Head:     head,
+		Params:   params,
+		Props:    rawProps,
 	}
 	dataJSON, err := json.Marshal(pageData)
 	if err != nil {
 		http.Error(w, "marshal page data: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// Prevent embedded JSON from closing the <script> tag prematurely.
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
-	doc := s.renderDocument(route.title, ssrHTML, safeJSON)
+	doc := s.renderDocument(head, ssrHTML, safeJSON)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(doc)
 }
 
-func (s *Server) renderDocument(title, ssrHTML, safeJSON string) []byte {
+func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string) {
+	var pageNode ui.Node
+	if status == http.StatusNotFound && s.cfg.NotFoundView != nil {
+		pageNode = ui.C(s.cfg.NotFoundView, path)
+	} else if s.cfg.ErrorView != nil {
+		type errProps struct {
+			status int
+			msg    string
+		}
+		pageNode = ui.C(func(c *ui.Ctx, p errProps) ui.Node {
+			return s.cfg.ErrorView(c, p.status, p.msg)
+		}, errProps{status: status, msg: msg})
+	} else {
+		pageNode = ui.Div(ui.Class("stack"),
+			ui.H1(ui.Textf("%d", status)),
+			ui.P(ui.Text(msg)),
+		)
+	}
+
+	rootContent := pageNode
+	if s.cfg.Layout != nil {
+		rootContent = ui.C(s.cfg.Layout, pageNode)
+	}
+	tree := RouterContext.Provide(RouterState{
+		Path:     path,
+		RawQuery: rawQuery,
+		Query:    ParseQuery(rawQuery),
+	}, rootContent)
+
+	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
+	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head}
+	dataJSON, _ := json.Marshal(pageData)
+	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
+
+	doc := s.renderDocument(head, ui.RenderToString(tree), safeJSON)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(doc)
+}
+
+func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n")
 	buf.WriteString("  <meta charset=\"utf-8\">\n")
 	buf.WriteString("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-	buf.WriteString("  <title>" + html.EscapeString(title) + "</title>\n")
+	buf.WriteString("  <title>" + html.EscapeString(head.Title) + "</title>\n")
+	if head.Description != "" {
+		buf.WriteString(`  <meta name="description" content="` + html.EscapeString(head.Description) + `">` + "\n")
+	}
+	if len(head.Meta) > 0 {
+		keys := make([]string, 0, len(head.Meta))
+		for k := range head.Meta {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			buf.WriteString(`  <meta name="` + html.EscapeString(k) + `" content="` + html.EscapeString(head.Meta[k]) + `">` + "\n")
+		}
+	}
 	for _, css := range s.cfg.Stylesheets {
 		resolved := css
 		if mapped, ok := s.manifest.AssetMap[css]; ok {
@@ -288,7 +405,6 @@ func (s *Server) handleDistAsset(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("Vary", "Accept-Encoding")
 		accept := r.Header.Get("Accept-Encoding")
-		// Prefer pre-compressed brotli over gzip when supported by the browser.
 		if strings.Contains(accept, "br") {
 			brPath := fullPath + ".br"
 			if _, err := os.Stat(brPath); err == nil {

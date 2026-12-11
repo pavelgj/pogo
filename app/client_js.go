@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"syscall/js"
 
@@ -17,20 +18,43 @@ type clientRoute struct {
 	render  func(props wire.RawMessage) (ui.Node, error)
 }
 
+type navMode uint8
+
+const (
+	navPush navMode = iota
+	navReplace
+	navPop
+	navReload
+)
+
 // Client manages SSR hydration and client-side routing inside the browser WASM runtime.
 type Client struct {
-	layout LayoutFunc
-	routes []clientRoute
+	layout       LayoutFunc
+	routes       []clientRoute
+	notFoundView func(c *ui.Ctx, path string) ui.Node
+	errorView    func(c *ui.Ctx, status int, msg string) ui.Node
 
-	mu      sync.Mutex
-	rt      *ui.Runtime
-	current PageData
-	loading bool
+	mu        sync.Mutex
+	rt        *ui.Runtime
+	current   PageData
+	loading   bool
+	navErr    int
+	navErrMsg string
 }
 
 // NewClient creates a browser Client with the shared Layout component.
 func NewClient(layout LayoutFunc) *Client {
 	return &Client{layout: layout}
+}
+
+// SetNotFoundView configures a custom 404 component rendered during client navigation.
+func (c *Client) SetNotFoundView(fn func(c *ui.Ctx, path string) ui.Node) {
+	c.notFoundView = fn
+}
+
+// SetErrorView configures a custom error component rendered when a route loader fails.
+func (c *Client) SetErrorView(fn func(c *ui.Ctx, status int, msg string) ui.Node) {
+	c.errorView = fn
 }
 
 // Register adds a shared RouteSpec to the client-side router.
@@ -62,7 +86,9 @@ func (c *Client) Hydrate(selector string) {
 		}
 	}
 	if c.current.Path == "" {
-		c.current.Path = cleanPath(js.Global().Get("location").Get("pathname").String())
+		loc := js.Global().Get("location")
+		c.current.Path = cleanPath(loc.Get("pathname").String())
+		c.current.RawQuery = strings.TrimPrefix(loc.Get("search").String(), "?")
 	}
 
 	root := c.buildTree()
@@ -74,31 +100,48 @@ func (c *Client) Hydrate(selector string) {
 	c.rt = rt
 
 	popCb := js.FuncOf(func(_ js.Value, _ []js.Value) any {
-		path := cleanPath(js.Global().Get("location").Get("pathname").String())
-		c.navigate(path, false)
+		loc := js.Global().Get("location")
+		full := loc.Get("pathname").String() + loc.Get("search").String()
+		c.navigate(full, navPop)
 		return nil
 	})
 	js.Global().Get("window").Call("addEventListener", "popstate", popCb)
 
-	// Keep the Go WASM runtime running to service DOM events and goroutines.
 	select {}
 }
 
 func (c *Client) buildTree() ui.Node {
 	var pageNode ui.Node
-	for _, r := range c.routes {
-		if _, ok := MatchPattern(r.pattern, c.current.Path); ok {
-			node, err := r.render(c.current.Props)
-			if err != nil {
-				pageNode = ui.Div(ui.Class("error"), ui.Text(err.Error()))
-			} else {
-				pageNode = node
-			}
-			break
+	if c.navErr != 0 {
+		if c.navErr == 404 && c.notFoundView != nil {
+			pageNode = ui.C(c.notFoundView, c.current.Path)
+		} else if c.errorView != nil {
+			status, msg := c.navErr, c.navErrMsg
+			pageNode = ui.C(func(ctx *ui.Ctx, _ struct{}) ui.Node {
+				return c.errorView(ctx, status, msg)
+			}, struct{}{})
+		} else {
+			pageNode = ui.Div(ui.Class("stack"), ui.H1(ui.Textf("%d", c.navErr)), ui.P(ui.Text(c.navErrMsg)))
 		}
-	}
-	if pageNode.Kind() == ui.KindEmpty {
-		pageNode = ui.Div(ui.H1(ui.Text("404")), ui.P(ui.Text("Page not found: "+c.current.Path)))
+	} else {
+		for _, r := range c.routes {
+			if _, ok := MatchPattern(r.pattern, c.current.Path); ok {
+				node, err := r.render(c.current.Props)
+				if err != nil {
+					pageNode = ui.Div(ui.Class("error"), ui.Text(err.Error()))
+				} else {
+					pageNode = node
+				}
+				break
+			}
+		}
+		if pageNode.Kind() == ui.KindEmpty {
+			if c.notFoundView != nil {
+				pageNode = ui.C(c.notFoundView, c.current.Path)
+			} else {
+				pageNode = ui.Div(ui.H1(ui.Text("404")), ui.P(ui.Text("Page not found: "+c.current.Path)))
+			}
+		}
 	}
 
 	keyedPage := ui.Keyed(c.current.Path, pageNode)
@@ -107,19 +150,44 @@ func (c *Client) buildTree() ui.Node {
 		rootContent = ui.C(c.layout, keyedPage)
 	}
 	return RouterContext.Provide(RouterState{
-		Path:    c.current.Path,
-		Params:  c.current.Params,
-		Loading: c.loading,
-		Navigate: func(path string) {
-			c.navigate(path, true)
+		Path:     c.current.Path,
+		RawQuery: c.current.RawQuery,
+		Query:    ParseQuery(c.current.RawQuery),
+		Params:   c.current.Params,
+		Loading:  c.loading,
+		Navigate: func(u string) {
+			c.navigate(u, navPush)
+		},
+		Replace: func(u string) {
+			c.navigate(u, navReplace)
+		},
+		Reload: func() {
+			c.mu.Lock()
+			full := formatFullURL(c.current.Path, c.current.RawQuery)
+			c.mu.Unlock()
+			c.navigate(full, navReload)
 		},
 	}, rootContent)
 }
 
-func (c *Client) navigate(path string, pushState bool) {
-	target := cleanPath(path)
+func formatFullURL(path, rawQuery string) string {
+	if rawQuery == "" {
+		return path
+	}
+	return path + "?" + rawQuery
+}
+
+func (c *Client) navigate(rawURL string, mode navMode) {
+	if !isInternalHref(rawURL) {
+		js.Global().Get("location").Call("assign", rawURL)
+		return
+	}
+	targetPath, rawQuery := SplitURL(rawURL)
+	fullTarget := formatFullURL(targetPath, rawQuery)
+
 	c.mu.Lock()
-	if target == c.current.Path && !c.loading {
+	curFull := formatFullURL(c.current.Path, c.current.RawQuery)
+	if mode != navReload && fullTarget == curFull && !c.loading {
 		c.mu.Unlock()
 		return
 	}
@@ -131,13 +199,20 @@ func (c *Client) navigate(path string, pushState bool) {
 	}
 
 	go func() {
-		encoded := js.Global().Call("encodeURIComponent", target).String()
+		encoded := js.Global().Call("encodeURIComponent", fullTarget).String()
 		dataURL := "/_goui/data?path=" + encoded
-		raw, err := fetchText(dataURL)
+		status, raw, err := fetchText(dataURL)
 		if err != nil {
 			consoleError("goui: navigation failed: " + err.Error())
 			c.mu.Lock()
 			c.loading = false
+			c.navErr = status
+			if c.navErr == 0 {
+				c.navErr = 500
+			}
+			c.navErrMsg = err.Error()
+			c.current.Path = targetPath
+			c.current.RawQuery = rawQuery
 			c.mu.Unlock()
 			if c.rt != nil {
 				c.rt.Update(c.buildTree())
@@ -154,27 +229,61 @@ func (c *Client) navigate(path string, pushState bool) {
 			return
 		}
 
+		if next.Redirect != "" {
+			c.mu.Lock()
+			c.loading = false
+			c.mu.Unlock()
+			c.navigate(next.Redirect, navReplace)
+			return
+		}
+
 		c.mu.Lock()
 		c.current = next
 		c.loading = false
+		c.navErr = 0
+		c.navErrMsg = ""
 		c.mu.Unlock()
 
-		if pushState {
-			js.Global().Get("history").Call("pushState", js.Null(), "", next.Path)
+		nextFull := formatFullURL(next.Path, next.RawQuery)
+		switch mode {
+		case navPush:
+			js.Global().Get("history").Call("pushState", js.Null(), "", nextFull)
+		case navReplace:
+			js.Global().Get("history").Call("replaceState", js.Null(), "", nextFull)
 		}
-		if next.Title != "" {
-			js.Global().Get("document").Set("title", next.Title)
-		}
+
+		applyHead(next)
 		if c.rt != nil {
 			c.rt.Update(c.buildTree())
 		}
 	}()
 }
 
-func fetchText(urlStr string) ([]byte, error) {
+func applyHead(pd PageData) {
+	doc := js.Global().Get("document")
+	title := pd.Head.Title
+	if title == "" {
+		title = pd.Title
+	}
+	if title != "" {
+		doc.Set("title", title)
+	}
+	if pd.Head.Description != "" {
+		meta := doc.Call("querySelector", `meta[name="description"]`)
+		if meta.IsNull() || meta.IsUndefined() {
+			meta = doc.Call("createElement", "meta")
+			meta.Call("setAttribute", "name", "description")
+			doc.Get("head").Call("appendChild", meta)
+		}
+		meta.Call("setAttribute", "content", pd.Head.Description)
+	}
+}
+
+func fetchText(urlStr string) (int, []byte, error) {
 	type res struct {
-		body []byte
-		err  error
+		status int
+		body   []byte
+		err    error
 	}
 	ch := make(chan res, 1)
 	var onResp, onRespErr, onText, onTextErr js.Func
@@ -190,16 +299,24 @@ func fetchText(urlStr string) ([]byte, error) {
 
 	onResp = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		resp := args[0]
-		if !resp.Get("ok").Bool() {
-			ch <- res{err: fmt.Errorf("HTTP %d", resp.Get("status").Int())}
-			return nil
-		}
+		status := resp.Get("status").Int()
+		ok := resp.Get("ok").Bool()
+
 		onText = js.FuncOf(func(_ js.Value, tArgs []js.Value) any {
-			ch <- res{body: []byte(tArgs[0].String())}
+			txt := tArgs[0].String()
+			if !ok {
+				msg := strings.TrimSpace(txt)
+				if msg == "" {
+					msg = fmt.Sprintf("HTTP %d", status)
+				}
+				ch <- res{status: status, err: fmt.Errorf("%s", msg)}
+				return nil
+			}
+			ch <- res{status: status, body: []byte(txt)}
 			return nil
 		})
-		onTextErr = js.FuncOf(func(_ js.Value, eArgs []js.Value) any {
-			ch <- res{err: fmt.Errorf("read response failed")}
+		onTextErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
+			ch <- res{status: status, err: fmt.Errorf("read response failed")}
 			return nil
 		})
 		textBound = true
@@ -214,7 +331,7 @@ func fetchText(urlStr string) ([]byte, error) {
 	js.Global().Call("fetch", urlStr).Call("then", onResp, onRespErr)
 	r := <-ch
 	release()
-	return r.body, r.err
+	return r.status, r.body, r.err
 }
 
 func consoleError(msg string) {

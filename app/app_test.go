@@ -3,9 +3,11 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -96,5 +98,128 @@ func TestServerSSRDataAndRPC(t *testing.T) {
 	}
 	if reply.Reply != "echo:ping" {
 		t.Fatalf("got %q, want echo:ping", reply.Reply)
+	}
+}
+
+func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
+	type detailProps struct {
+		ID     string `json:"id"`
+		Filter string `json:"filter"`
+	}
+	detailRoute := app.DefineRoute("/items/:id", "Default Title", func(c *ui.Ctx, p detailProps) ui.Node {
+		r := app.UseRouter(c)
+		return ui.Div(ui.Textf("id=%s q=%s", p.ID, r.QueryParam("filter")))
+	}).WithHead(func(p detailProps) app.Head {
+		return app.Head{
+			Title:       "Item " + p.ID,
+			Description: "Details for " + p.ID,
+		}
+	})
+
+	secretRoute := app.DefineRoute("/secret", "Secret", func(c *ui.Ctx, _ struct{}) ui.Node {
+		return ui.Div(ui.Text("secret"))
+	})
+
+	authRPC := rpc.Define[struct{}, struct{}]("POST", "/api/auth-only")
+
+	srv := app.NewServer(app.ServerConfig{
+		NotFoundView: func(c *ui.Ctx, path string) ui.Node {
+			return ui.Div(ui.Text("Custom 404: " + path))
+		},
+	})
+	srv.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Middleware", "applied")
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	srv.HandleRoute(detailRoute, func(ctx context.Context, r *http.Request) (detailProps, error) {
+		id := app.Param(r, "id")
+		if id == "missing" {
+			return detailProps{}, app.NotFound()
+		}
+		return detailProps{ID: id, Filter: r.URL.Query().Get("filter")}, nil
+	})
+	srv.HandleRoute(secretRoute, func(ctx context.Context, r *http.Request) (struct{}, error) {
+		return struct{}{}, app.Redirect("/login")
+	})
+	srv.HandleRPC(authRPC, func(ctx context.Context, _ struct{}) (struct{}, error) {
+		return struct{}{}, rpc.StatusError(http.StatusUnauthorized, "sign in required")
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Dynamic head + query + middleware.
+	resp, err := http.Get(ts.URL + "/items/42?filter=active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(bodyBytes)
+	if resp.Header.Get("X-Middleware") != "applied" {
+		t.Fatal("middleware header missing")
+	}
+	if !strings.Contains(body, "<title>Item 42</title>") || !strings.Contains(body, `content="Details for 42"`) {
+		t.Fatalf("missing dynamic head tags: %s", body)
+	}
+	if !strings.Contains(body, "id=42 q=active") {
+		t.Fatalf("missing query param in SSR: %s", body)
+	}
+
+	// Query propagated through /_goui/data.
+	dataResp, err := http.Get(ts.URL + "/_goui/data?path=" + url.QueryEscape("/items/42?filter=done"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pd app.PageData
+	_ = json.NewDecoder(dataResp.Body).Decode(&pd)
+	dataResp.Body.Close()
+	if pd.RawQuery != "filter=done" || pd.Head.Title != "Item 42" {
+		t.Fatalf("unexpected /_goui/data response: %+v", pd)
+	}
+
+	// Redirect on SSR (don't follow redirects) + on /_goui/data.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	redirResp, err := noFollow.Get(ts.URL + "/secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusFound || redirResp.Header.Get("Location") != "/login" {
+		t.Fatalf("expected 302 -> /login, got %d -> %q", redirResp.StatusCode, redirResp.Header.Get("Location"))
+	}
+
+	dataRedir, err := http.Get(ts.URL + "/_goui/data?path=/secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pdRedir app.PageData
+	_ = json.NewDecoder(dataRedir.Body).Decode(&pdRedir)
+	dataRedir.Body.Close()
+	if pdRedir.Redirect != "/login" {
+		t.Fatalf("expected redirect=/login in PageData, got %+v", pdRedir)
+	}
+
+	// Loader app.NotFound renders custom 404 view with HTTP 404.
+	nfResp, err := http.Get(ts.URL + "/items/missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfBytes, _ := io.ReadAll(nfResp.Body)
+	nfResp.Body.Close()
+	if nfResp.StatusCode != http.StatusNotFound || !strings.Contains(string(nfBytes), "Custom 404: /items/missing") {
+		t.Fatalf("expected custom 404, got %d: %s", nfResp.StatusCode, string(nfBytes))
+	}
+
+	// Typed RPC StatusError preserves HTTP 401.
+	rpc.DefaultBaseURL = ts.URL
+	defer func() { rpc.DefaultBaseURL = "" }()
+	_, err = authRPC.Call(context.Background(), struct{}{})
+	var httpErr *rpc.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnauthorized || httpErr.Message != "sign in required" {
+		t.Fatalf("expected 401 HTTPError, got %v", err)
 	}
 }

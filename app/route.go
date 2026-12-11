@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	"goui/ui"
@@ -13,11 +14,19 @@ type LayoutFunc func(c *ui.Ctx, page ui.Node) ui.Node
 // PageFunc renders a page given its strongly-typed props.
 type PageFunc[P any] func(c *ui.Ctx, props P) ui.Node
 
+// Head describes per-page <head> metadata rendered during SSR and synced on client navigation.
+type Head struct {
+	Title       string            `json:"title,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Meta        map[string]string `json:"meta,omitempty"`
+}
+
 // RouteSpec defines a full-stack page route shared between server and WASM client.
 type RouteSpec[P any] struct {
 	Pattern string
 	Title   string
 	View    PageFunc[P]
+	HeadFn  func(P) Head
 }
 
 // DefineRoute declares a typed page route.
@@ -29,15 +38,34 @@ func DefineRoute[P any](pattern, title string, view PageFunc[P]) RouteSpec[P] {
 	}
 }
 
+// WithHead attaches a dynamic Head builder computed from the route's loaded props.
+func (r RouteSpec[P]) WithHead(fn func(P) Head) RouteSpec[P] {
+	r.HeadFn = fn
+	return r
+}
+
 // RouterState is provided via RouterContext to all components inside Layout and pages.
 type RouterState struct {
 	Path     string
+	RawQuery string
+	Query    map[string][]string
 	Params   map[string]string
 	Loading  bool
-	Navigate func(path string)
+	Navigate func(url string)
+	Replace  func(url string)
+	Reload   func()
 }
 
-// RouterContext exposes the active route and navigation helper to components.
+// QueryParam returns the first value for query parameter key, or "".
+func (r RouterState) QueryParam(key string) string {
+	vals := r.Query[key]
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+// RouterContext exposes the active route and navigation helpers to components.
 var RouterContext = ui.NewContext(RouterState{Path: "/"})
 
 // UseRouter reads the current RouterState inside any component.
@@ -50,21 +78,36 @@ type linkProps struct {
 	items []ui.Item
 }
 
+func isInternalHref(href string) bool {
+	if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(href, "//") {
+		return false
+	}
+	if strings.Contains(href, "://") || strings.HasPrefix(href, "mailto:") || strings.HasPrefix(href, "tel:") {
+		return false
+	}
+	return true
+}
+
 func linkComponent(c *ui.Ctx, p linkProps) ui.Node {
 	router := UseRouter(c)
 	all := make([]ui.Item, 0, len(p.items)+2)
 	all = append(all, ui.Href(p.href), ui.OnClickEvent(func(e ui.Event) {
-		if router.Navigate != nil {
-			e.PreventDefault()
-			router.Navigate(p.href)
+		if router.Navigate == nil || !isInternalHref(p.href) {
+			return
 		}
+		// Let the browser handle Cmd/Ctrl/Shift/Alt clicks and non-left mouse buttons (e.g. open in new tab).
+		if e.HasModifier() || e.Button != 0 {
+			return
+		}
+		e.PreventDefault()
+		router.Navigate(p.href)
 	}))
 	all = append(all, p.items...)
 	return ui.A(all...)
 }
 
 // Link renders an <a> element that works as a normal link in SSR HTML and intercepts
-// clicks for instant client-side navigation once hydrated in WASM.
+// plain left-clicks on internal paths for instant client-side navigation once hydrated.
 func Link(href string, items ...ui.Item) ui.Node {
 	return ui.C(linkComponent, linkProps{
 		href:  href,
@@ -75,10 +118,13 @@ func Link(href string, items ...ui.Item) ui.Node {
 // PageData is the wire payload serialized into SSR HTML (<script id="__GOUI_DATA__">)
 // and returned by /_goui/data during client-side navigation.
 type PageData struct {
-	Path   string            `json:"path"`
-	Title  string            `json:"title"`
-	Params map[string]string `json:"params,omitempty"`
-	Props  wire.RawMessage   `json:"props"`
+	Path     string            `json:"path"`
+	RawQuery string            `json:"rawQuery,omitempty"`
+	Title    string            `json:"title,omitempty"`
+	Head     Head              `json:"head,omitempty"`
+	Params   map[string]string `json:"params,omitempty"`
+	Props    wire.RawMessage   `json:"props,omitempty"`
+	Redirect string            `json:"redirect,omitempty"`
 }
 
 // Manifest describes hashed assets emitted by `goui build`.
@@ -86,6 +132,49 @@ type Manifest struct {
 	WasmPath     string            `json:"wasmPath"`
 	WasmExecPath string            `json:"wasmExecPath"`
 	AssetMap     map[string]string `json:"assetMap,omitempty"`
+}
+
+// RedirectError signals an HTTP redirect from a route loader (302 by default).
+type RedirectError struct {
+	Code     int
+	Location string
+}
+
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("redirect (%d) to %s", e.Code, e.Location)
+}
+
+// Redirect returns a 302 redirect error from a route loader.
+func Redirect(location string) error {
+	return &RedirectError{Code: 302, Location: location}
+}
+
+// RedirectStatus returns a redirect error with an explicit 3xx status code.
+func RedirectStatus(code int, location string) error {
+	return &RedirectError{Code: code, Location: location}
+}
+
+// RouteError signals an HTTP status error (such as 404 Not Found) from a route loader.
+type RouteError struct {
+	Status  int
+	Message string
+}
+
+func (e *RouteError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("HTTP %d", e.Status)
+}
+
+// NotFound returns a 404 error from a route loader, rendering the configured NotFoundView.
+func NotFound() error {
+	return &RouteError{Status: 404, Message: "Page not found"}
+}
+
+// StatusError returns a custom HTTP status error from a route loader.
+func StatusError(status int, msg string) error {
+	return &RouteError{Status: status, Message: msg}
 }
 
 // MatchPattern matches a URL path against a route pattern supporting static segments
@@ -121,7 +210,79 @@ func MatchPattern(pattern, path string) (map[string]string, bool) {
 	return params, true
 }
 
+// SplitURL splits a URL path+query (e.g. "/todos?filter=done#top") into clean path and raw query.
+func SplitURL(raw string) (path string, rawQuery string) {
+	if idx := strings.IndexByte(raw, '#'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+		rawQuery = raw[idx+1:]
+		raw = raw[:idx]
+	}
+	return cleanPath(raw), rawQuery
+}
+
+// ParseQuery parses an URL query string without importing net/url (keeps WASM bundles small).
+func ParseQuery(rawQuery string) map[string][]string {
+	rawQuery = strings.TrimPrefix(rawQuery, "?")
+	if rawQuery == "" {
+		return nil
+	}
+	out := make(map[string][]string)
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		k = unescapeQuery(k)
+		v = unescapeQuery(v)
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func unescapeQuery(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '+':
+			b.WriteByte(' ')
+		case '%':
+			if i+2 < len(s) {
+				hi, ok1 := fromHex(s[i+1])
+				lo, ok2 := fromHex(s[i+2])
+				if ok1 && ok2 {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte('%')
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func fromHex(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
 func cleanPath(p string) string {
+	if idx := strings.IndexByte(p, '#'); idx >= 0 {
+		p = p[:idx]
+	}
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
 		p = p[:idx]
 	}
