@@ -1,0 +1,5 @@
+dist/
+.goui/
+*.wasm
+*.wasm.gz
+.DS_Store
