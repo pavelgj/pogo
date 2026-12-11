@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -221,5 +222,130 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 	var httpErr *rpc.HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnauthorized || httpErr.Message != "sign in required" {
 		t.Fatalf("expected 401 HTTPError, got %v", err)
+	}
+}
+
+func TestAuthCookieBearerHeaderAndAppData(t *testing.T) {
+	type authUser struct {
+		Name string `json:"name"`
+	}
+	type globalData struct {
+		User *authUser `json:"user,omitempty"`
+	}
+	type userKey struct{}
+
+	appDataKey := app.DefineAppData[globalData]()
+	homeRoute := app.DefineRoute("/", "Home", func(c *ui.Ctx, _ struct{}) ui.Node {
+		return ui.P(ui.Text("home"))
+	})
+	loginRPC := rpc.Define[authUser, authUser]("POST", "/api/login")
+	whoAmIRPC := rpc.Define[struct{}, authUser]("POST", "/api/whoami")
+
+	srv := app.NewServer(app.ServerConfig{
+		Layout: func(c *ui.Ctx, page ui.Node) ui.Node {
+			g := app.UseAppData(c, appDataKey)
+			name := "guest"
+			if g.User != nil {
+				name = g.User.Name
+			}
+			return ui.Div(ui.Header(ui.Text("user:"+name)), ui.Main(page))
+		},
+	})
+
+	// Auth middleware checking either session cookie or Bearer header.
+	srv.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var name string
+			if c, err := r.Cookie("session"); err == nil && c.Value != "" {
+				name = c.Value
+			} else if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+				name = strings.TrimPrefix(auth, "Bearer ")
+			}
+			if name != "" {
+				r = r.WithContext(context.WithValue(r.Context(), userKey{}, &authUser{Name: name}))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	srv.HandleAppData(appDataKey, func(ctx context.Context, r *http.Request) (globalData, error) {
+		u, _ := ctx.Value(userKey{}).(*authUser)
+		return globalData{User: u}, nil
+	})
+	srv.HandleRoute(homeRoute, func(ctx context.Context, r *http.Request) (struct{}, error) {
+		app.SetHeader(ctx, "X-Route-Header", "ok")
+		return struct{}{}, nil
+	})
+	srv.HandleRPC(loginRPC, func(ctx context.Context, req authUser) (authUser, error) {
+		rpc.SetCookie(ctx, &http.Cookie{
+			Name:     "session",
+			Value:    req.Name,
+			Path:     "/",
+			HttpOnly: true,
+		})
+		return req, nil
+	})
+	srv.HandleRPC(whoAmIRPC, func(ctx context.Context, _ struct{}) (authUser, error) {
+		u, ok := ctx.Value(userKey{}).(*authUser)
+		if !ok || u == nil {
+			return authUser{}, rpc.StatusError(http.StatusUnauthorized, "unauthorized")
+		}
+		return *u, nil
+	})
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Cookie session flow: login via typed RPC sets HttpOnly cookie, then SSR + /_pogo/data see user in AppData.
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	prevClient := rpc.DefaultHTTPClient
+	rpc.DefaultHTTPClient = client
+	rpc.DefaultBaseURL = ts.URL
+	defer func() {
+		rpc.DefaultHTTPClient = prevClient
+		rpc.DefaultBaseURL = ""
+		rpc.SetHeaderProvider(nil)
+	}()
+
+	if _, err := loginRPC.Call(context.Background(), authUser{Name: "alice"}); err != nil {
+		t.Fatalf("login RPC failed: %v", err)
+	}
+
+	resp, err := client.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.Header.Get("X-Route-Header") != "ok" {
+		t.Fatal("expected app.SetHeader response header on SSR")
+	}
+	if !strings.Contains(string(bodyBytes), "<header>user:alice</header>") {
+		t.Fatalf("expected AppData user in SSR Layout, got: %s", string(bodyBytes))
+	}
+
+	dataResp, err := client.Get(ts.URL + "/_pogo/data?path=/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pd app.PageData
+	_ = json.NewDecoder(dataResp.Body).Decode(&pd)
+	dataResp.Body.Close()
+	if !strings.Contains(string(pd.AppData), `"alice"`) {
+		t.Fatalf("expected AppData in /_pogo/data payload, got: %s", string(pd.AppData))
+	}
+
+	// 2. Bearer token flow via rpc.SetHeaderProvider (fresh client without cookies).
+	rpc.DefaultHTTPClient = &http.Client{}
+	rpc.SetHeaderProvider(func() map[string]string {
+		return map[string]string{"Authorization": "Bearer bob"}
+	})
+	me, err := whoAmIRPC.Call(context.Background(), struct{}{})
+	if err != nil {
+		t.Fatalf("whoami with Bearer header failed: %v", err)
+	}
+	if me.Name != "bob" {
+		t.Fatalf("expected bob from Bearer token, got %q", me.Name)
 	}
 }

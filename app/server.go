@@ -41,6 +41,23 @@ func Param(r *http.Request, name string) string {
 	return params[name]
 }
 
+// ResponseWriter returns the active http.ResponseWriter inside a route loader or RPC handler.
+func ResponseWriter(ctx context.Context) (http.ResponseWriter, bool) {
+	return rpc.ResponseWriter(ctx)
+}
+
+// SetCookie writes a Set-Cookie header on the active HTTP response inside a route loader or RPC handler.
+func SetCookie(ctx context.Context, c *http.Cookie) {
+	rpc.SetCookie(ctx, c)
+}
+
+// SetHeader sets a response header on the active HTTP response inside a route loader or RPC handler.
+func SetHeader(ctx context.Context, key, value string) {
+	rpc.SetHeader(ctx, key, value)
+}
+
+type serverAppDataLoader func(ctx context.Context, r *http.Request) (raw wire.RawMessage, wrap func(ui.Node) ui.Node, err error)
+
 type serverRoute struct {
 	pattern string
 	title   string
@@ -54,6 +71,7 @@ type Server struct {
 	mux         *http.ServeMux
 	middlewares []func(http.Handler) http.Handler
 	routes      []serverRoute
+	loadAppData serverAppDataLoader
 	manifest    Manifest
 }
 
@@ -155,6 +173,29 @@ func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Contex
 	})
 }
 
+// HandleAppData registers a global server loader whose typed value is provided to
+// Layout and all pages via app.UseAppData on every SSR load and client navigation.
+func (s *Server) HandleAppData[T any](spec AppDataSpec[T], load func(context.Context, *http.Request) (T, error)) {
+	s.loadAppData = func(ctx context.Context, r *http.Request) (wire.RawMessage, func(ui.Node) ui.Node, error) {
+		var val T
+		if load != nil {
+			var err error
+			val, err = load(ctx, r)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		raw, err := json.Marshal(val)
+		if err != nil {
+			return nil, nil, fmt.Errorf("marshal app data: %w", err)
+		}
+		wrap := func(child ui.Node) ui.Node {
+			return spec.Provide(val, child)
+		}
+		return raw, wrap, nil
+	}
+}
+
 // HandleRPC registers a typed JSON RPC endpoint on the server.
 func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
 	rpc.Handle(s.mux, ep, fn)
@@ -186,25 +227,24 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 
 	// Clone request with target path + query so loaders read r.URL.Query() identically
 	// during both initial SSR and client-side navigation.
-	reqCopy := r.Clone(context.WithValue(r.Context(), paramsCtxKey{}, params))
+	reqCtx := rpc.WithResponseWriter(context.WithValue(r.Context(), paramsCtxKey{}, params), w)
+	reqCopy := r.Clone(reqCtx)
 	reqCopy.URL.Path = targetPath
 	reqCopy.URL.RawQuery = rawQuery
 
+	var appDataJSON wire.RawMessage
+	if s.loadAppData != nil {
+		raw, _, err := s.loadAppData(reqCopy.Context(), reqCopy)
+		if err != nil {
+			s.writeDataError(w, err)
+			return
+		}
+		appDataJSON = raw
+	}
+
 	rawProps, head, _, err := route.load(reqCopy.Context(), reqCopy)
 	if err != nil {
-		var redir *RedirectError
-		if errors.As(err, &redir) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
-			return
-		}
-		var routeErr *RouteError
-		if errors.As(err, &routeErr) {
-			http.Error(w, routeErr.Error(), routeErr.Status)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeDataError(w, err)
 		return
 	}
 
@@ -215,10 +255,27 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 		Head:     head,
 		Params:   params,
 		Props:    rawProps,
+		AppData:  appDataJSON,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) writeDataError(w http.ResponseWriter, err error) {
+	var redir *RedirectError
+	if errors.As(err, &redir) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
+		return
+	}
+	var routeErr *RouteError
+	if errors.As(err, &routeErr) {
+		http.Error(w, routeErr.Error(), routeErr.Status)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
@@ -229,29 +286,29 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	targetPath := cleanPath(r.URL.Path)
 	rawQuery := r.URL.RawQuery
 	route, params := s.match(targetPath)
+	reqCtx := rpc.WithResponseWriter(context.WithValue(r.Context(), paramsCtxKey{}, params), w)
+	reqWithCtx := r.WithContext(reqCtx)
+
+	var appDataJSON wire.RawMessage
+	var wrapAppData func(ui.Node) ui.Node
+	if s.loadAppData != nil {
+		raw, wrap, err := s.loadAppData(reqCtx, reqWithCtx)
+		if err != nil {
+			s.handlePageError(w, r, targetPath, rawQuery, nil, nil, err)
+			return
+		}
+		appDataJSON = raw
+		wrapAppData = wrap
+	}
+
 	if route == nil {
-		s.renderErrorPage(w, http.StatusNotFound, targetPath, rawQuery, "Page not found")
+		s.renderErrorPage(w, http.StatusNotFound, targetPath, rawQuery, "Page not found", appDataJSON, wrapAppData)
 		return
 	}
 
-	reqCtx := context.WithValue(r.Context(), paramsCtxKey{}, params)
-	rawProps, head, pageNode, err := route.load(reqCtx, r.WithContext(reqCtx))
+	rawProps, head, pageNode, err := route.load(reqCtx, reqWithCtx)
 	if err != nil {
-		var redir *RedirectError
-		if errors.As(err, &redir) {
-			code := redir.Code
-			if code < 300 || code >= 400 {
-				code = http.StatusFound
-			}
-			http.Redirect(w, r, redir.Location, code)
-			return
-		}
-		var routeErr *RouteError
-		if errors.As(err, &routeErr) {
-			s.renderErrorPage(w, routeErr.Status, targetPath, rawQuery, routeErr.Error())
-			return
-		}
-		s.renderErrorPage(w, http.StatusInternalServerError, targetPath, rawQuery, err.Error())
+		s.handlePageError(w, r, targetPath, rawQuery, appDataJSON, wrapAppData, err)
 		return
 	}
 
@@ -259,6 +316,9 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	rootContent := keyedPage
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, keyedPage)
+	}
+	if wrapAppData != nil {
+		rootContent = wrapAppData(rootContent)
 	}
 	tree := RouterContext.Provide(RouterState{
 		Path:     targetPath,
@@ -276,6 +336,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		Head:     head,
 		Params:   params,
 		Props:    rawProps,
+		AppData:  appDataJSON,
 	}
 	dataJSON, err := json.Marshal(pageData)
 	if err != nil {
@@ -289,7 +350,25 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(doc)
 }
 
-func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string) {
+func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetPath, rawQuery string, appDataJSON wire.RawMessage, wrapAppData func(ui.Node) ui.Node, err error) {
+	var redir *RedirectError
+	if errors.As(err, &redir) {
+		code := redir.Code
+		if code < 300 || code >= 400 {
+			code = http.StatusFound
+		}
+		http.Redirect(w, r, redir.Location, code)
+		return
+	}
+	var routeErr *RouteError
+	if errors.As(err, &routeErr) {
+		s.renderErrorPage(w, routeErr.Status, targetPath, rawQuery, routeErr.Error(), appDataJSON, wrapAppData)
+		return
+	}
+	s.renderErrorPage(w, http.StatusInternalServerError, targetPath, rawQuery, err.Error(), appDataJSON, wrapAppData)
+}
+
+func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string, appDataJSON wire.RawMessage, wrapAppData func(ui.Node) ui.Node) {
 	var pageNode ui.Node
 	if status == http.StatusNotFound && s.cfg.NotFoundView != nil {
 		pageNode = ui.C(s.cfg.NotFoundView, path)
@@ -312,6 +391,9 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, pageNode)
 	}
+	if wrapAppData != nil {
+		rootContent = wrapAppData(rootContent)
+	}
 	tree := RouterContext.Provide(RouterState{
 		Path:     path,
 		RawQuery: rawQuery,
@@ -319,7 +401,7 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	}, rootContent)
 
 	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
-	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head}
+	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head, AppData: appDataJSON}
 	dataJSON, _ := json.Marshal(pageData)
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 

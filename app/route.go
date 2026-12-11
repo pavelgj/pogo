@@ -44,6 +44,28 @@ func (r RouteSpec[P]) WithHead(fn func(P) Head) RouteSpec[P] {
 	return r
 }
 
+// AppDataSpec defines typed global data (such as the signed-in user) loaded on
+// every SSR request and client-side navigation and shared with Layout and all pages.
+type AppDataSpec[T any] struct {
+	ctx *ui.Context[T]
+}
+
+// DefineAppData declares a typed global AppDataSpec shared between server and client.
+func DefineAppData[T any]() AppDataSpec[T] {
+	var zero T
+	return AppDataSpec[T]{ctx: ui.NewContext(zero)}
+}
+
+// Provide wraps children with a specific AppData value (primarily for pure-Go uitest tests).
+func (s AppDataSpec[T]) Provide(val T, children ...ui.Node) ui.Node {
+	return s.ctx.Provide(val, children...)
+}
+
+// UseAppData reads the global AppData value inside Layout or any descendant component.
+func UseAppData[T any](c *ui.Ctx, spec AppDataSpec[T]) T {
+	return c.UseContext(spec.ctx)
+}
+
 // RouterState is provided via RouterContext to all components inside Layout and pages.
 type RouterState struct {
 	Path     string
@@ -124,6 +146,7 @@ type PageData struct {
 	Head     Head              `json:"head,omitempty"`
 	Params   map[string]string `json:"params,omitempty"`
 	Props    wire.RawMessage   `json:"props,omitempty"`
+	AppData  wire.RawMessage   `json:"appData,omitempty"`
 	Redirect string            `json:"redirect,omitempty"`
 }
 

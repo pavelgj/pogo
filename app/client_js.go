@@ -8,6 +8,7 @@ import (
 	"sync"
 	"syscall/js"
 
+	"github.com/pavelgj/pogo/rpc"
 	"github.com/pavelgj/pogo/ui"
 	"github.com/pavelgj/pogo/wire"
 )
@@ -31,6 +32,7 @@ const (
 type Client struct {
 	layout       LayoutFunc
 	routes       []clientRoute
+	wrapAppData  func(raw wire.RawMessage, child ui.Node) ui.Node
 	notFoundView func(c *ui.Ctx, path string) ui.Node
 	errorView    func(c *ui.Ctx, status int, msg string) ui.Node
 
@@ -55,6 +57,20 @@ func (c *Client) SetNotFoundView(fn func(c *ui.Ctx, path string) ui.Node) {
 // SetErrorView configures a custom error component rendered when a route loader fails.
 func (c *Client) SetErrorView(fn func(c *ui.Ctx, status int, msg string) ui.Node) {
 	c.errorView = fn
+}
+
+// RegisterAppData registers a shared AppDataSpec so global server data (such as the
+// signed-in user) is decoded on hydration and every navigation and provided via app.UseAppData.
+func (c *Client) RegisterAppData[T any](spec AppDataSpec[T]) {
+	c.wrapAppData = func(raw wire.RawMessage, child ui.Node) ui.Node {
+		var val T
+		if len(raw) > 0 {
+			if err := wire.Unmarshal(raw, &val); err != nil {
+				consoleError("pogo: decode appData failed: " + err.Error())
+			}
+		}
+		return spec.Provide(val, child)
+	}
 }
 
 // Register adds a shared RouteSpec to the client-side router.
@@ -148,6 +164,9 @@ func (c *Client) buildTree() ui.Node {
 	rootContent := keyedPage
 	if c.layout != nil {
 		rootContent = ui.C(c.layout, keyedPage)
+	}
+	if c.wrapAppData != nil {
+		rootContent = c.wrapAppData(c.current.AppData, rootContent)
 	}
 	return RouterContext.Provide(RouterState{
 		Path:     c.current.Path,
@@ -328,7 +347,17 @@ func fetchText(urlStr string) (int, []byte, error) {
 		return nil
 	})
 
-	js.Global().Call("fetch", urlStr).Call("then", onResp, onRespErr)
+	opts := js.Global().Get("Object").New()
+	opts.Set("credentials", "same-origin")
+	if extra := rpc.ExtraHeaders(); len(extra) > 0 {
+		headers := js.Global().Get("Object").New()
+		for k, v := range extra {
+			headers.Set(k, v)
+		}
+		opts.Set("headers", headers)
+	}
+
+	js.Global().Call("fetch", urlStr, opts).Call("then", onResp, onRespErr)
 	r := <-ch
 	release()
 	return r.status, r.body, r.err

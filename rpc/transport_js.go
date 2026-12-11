@@ -21,10 +21,14 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 	headers := js.Global().Get("Object").New()
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "application/json")
+	for k, v := range ExtraHeaders() {
+		headers.Set(k, v)
+	}
 
 	opts := js.Global().Get("Object").New()
 	opts.Set("method", method)
 	opts.Set("headers", headers)
+	opts.Set("credentials", "same-origin")
 	if method != "GET" && method != "HEAD" && len(payload) > 0 {
 		opts.Set("body", string(payload))
 	}

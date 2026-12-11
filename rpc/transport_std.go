@@ -90,6 +90,34 @@ func shouldRunSync(method, path string) bool {
 	return ok
 }
 
+type responseWriterKey struct{}
+
+// WithResponseWriter attaches an http.ResponseWriter to ctx so RPC handlers and
+// route loaders can set cookies or response headers via SetCookie / SetHeader.
+func WithResponseWriter(ctx context.Context, w http.ResponseWriter) context.Context {
+	return context.WithValue(ctx, responseWriterKey{}, w)
+}
+
+// ResponseWriter returns the http.ResponseWriter associated with ctx, if present.
+func ResponseWriter(ctx context.Context) (http.ResponseWriter, bool) {
+	w, ok := ctx.Value(responseWriterKey{}).(http.ResponseWriter)
+	return w, ok && w != nil
+}
+
+// SetCookie writes a Set-Cookie header on the active HTTP response for ctx.
+func SetCookie(ctx context.Context, c *http.Cookie) {
+	if w, ok := ResponseWriter(ctx); ok && c != nil {
+		http.SetCookie(w, c)
+	}
+}
+
+// SetHeader sets a response header on the active HTTP response for ctx.
+func SetHeader(ctx context.Context, key, value string) {
+	if w, ok := ResponseWriter(ctx); ok {
+		w.Header().Set(key, value)
+	}
+}
+
 func doJSONRequest(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
 	mockMu.RLock()
 	h, mocked := mocks[mockKey(method, path)]
@@ -108,6 +136,9 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	for k, v := range ExtraHeaders() {
+		req.Header.Set(k, v)
+	}
 
 	resp, err := DefaultHTTPClient.Do(req)
 	if err != nil {
@@ -136,7 +167,7 @@ func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(c
 				return
 			}
 		}
-		resp, err := fn(r.Context(), req)
+		resp, err := fn(WithResponseWriter(r.Context(), w), req)
 		if err != nil {
 			status := http.StatusBadRequest
 			msg := err.Error()

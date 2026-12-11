@@ -38,9 +38,10 @@
 - `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`)
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
 - `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`
-- Loader helpers & errors: `app.Param(r, "id")`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
-- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
-- Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.Register(route)`, `client.Hydrate("#app")`
+- `app.DefineAppData[T]()` -> `AppDataSpec[T]` (`.Provide(val, children...)`), `app.UseAppData(c, spec)`
+- Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
+- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
+- Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(route)`, `client.Hydrate("#app")`
 
 ## `github.com/pavelgj/pogo/rpc` & `wire`
 
@@ -48,6 +49,8 @@
 - `ep.Call(ctx, req)` -> `(Resp, error)`
 - `rpc.UseMutation(c, ep)` -> `*Mutation[Req, Resp]` (`.Pending`, `.Err`, `.Run(req, onSuccess)`)
 - `rpc.StatusError(status, msg)` / `*rpc.HTTPError` (`Status`, `Message`)
+- `rpc.ResponseWriter(ctx)`, `rpc.SetCookie(ctx, cookie)`, `rpc.SetHeader(ctx, k, v)`
+- `rpc.SetHeaderProvider(func() map[string]string)` (attaches custom headers on both RPC and `/_pogo/data` calls)
 - `rpc.Mock(t, ep, handler)` (pure-Go test mock; runs mocked `UseMutation` synchronously)
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`
 

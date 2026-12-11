@@ -3,9 +3,42 @@ package rpc
 import (
 	"context"
 	"fmt"
+	"maps"
+	"sync"
 
 	"github.com/pavelgj/pogo/wire"
 )
+
+var (
+	headerMu       sync.RWMutex
+	headerProvider func() map[string]string
+)
+
+// SetHeaderProvider registers a callback that returns extra HTTP headers (such as
+// "Authorization": "Bearer ...") to attach to every outgoing RPC and client-side
+// navigation request.
+func SetHeaderProvider(fn func() map[string]string) {
+	headerMu.Lock()
+	headerProvider = fn
+	headerMu.Unlock()
+}
+
+// ExtraHeaders returns a copy of the headers produced by the registered provider, if any.
+func ExtraHeaders() map[string]string {
+	headerMu.RLock()
+	fn := headerProvider
+	headerMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	h := fn()
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h))
+	maps.Copy(out, h)
+	return out
+}
 
 // Endpoint describes a typed JSON RPC endpoint shared between server and client.
 type Endpoint[Req, Resp any] struct {

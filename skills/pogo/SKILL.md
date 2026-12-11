@@ -175,7 +175,16 @@ func main() {
 }
 ```
 
-### 4. Test Components and RPC Flows in Pure Go (`shared/*_test.go`)
+### 4. Auth, Sessions, and Shared App Data
+
+Prefer `HttpOnly` session cookies for SSR apps (browsers send cookies automatically on document SSR loads, `/_pogo/data` navigations, and RPCs):
+
+- Validate cookies or `Authorization` headers in `srv.Use(...)` middleware and attach the user to `r.Context()`.
+- Set cookies/headers inside typed RPCs or loaders using `rpc.SetCookie(ctx, cookie)` / `app.SetCookie(ctx, cookie)` / `app.SetHeader(ctx, k, v)`.
+- Share the signed-in user across `Layout` and all pages without repeating it in every route's props using `app.DefineAppData[AppData]()` + `srv.HandleAppData` + `client.RegisterAppData` + `app.UseAppData(c, key)`.
+- For Bearer tokens or CSRF headers from WASM, register `rpc.SetHeaderProvider(func() map[string]string { ... })` once in `cmd/client/main.go` (applies to both RPCs and `/_pogo/data` navigations).
+
+### 5. Test Components and RPC Flows in Pure Go (`shared/*_test.go`)
 
 ```go
 func TestTodosPage(t *testing.T) {
