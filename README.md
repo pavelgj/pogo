@@ -2,6 +2,16 @@
 
 A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods and TinyGo 0.42+ production WASM bundles.
 
+## Agent Skill
+
+Building with an AI coding agent? Install the [pogo skill](skills/pogo/SKILL.md):
+
+```bash
+npx skills add pavelgj/pogo
+```
+
+Or copy `skills/pogo/` into your agent's skills directory.
+
 ## When to use pogo (and when not to)
 
 `pogo` is an experiment in how far a 100% Go full-stack framework can go with Go 1.27 generic methods and TinyGo. It is surprisingly competitive on bundle size (~90-120 KB brotli) and update speed, but it does not try to out-JS a mature JavaScript framework.
