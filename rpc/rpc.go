@@ -21,11 +21,30 @@ func Define[Req, Resp any](method, path string) Endpoint[Req, Resp] {
 	}
 }
 
+// HTTPError represents an RPC failure carrying an explicit HTTP status code.
+type HTTPError struct {
+	Status  int
+	Message string
+}
+
+func (e *HTTPError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("rpc error (HTTP %d)", e.Status)
+}
+
+// StatusError creates an *HTTPError from an RPC handler so the server responds
+// with status (e.g. 401, 403, 404, 422) instead of the default 400.
+func StatusError(status int, msg string) error {
+	return &HTTPError{Status: status, Message: msg}
+}
+
 type errorBody struct {
 	Error string `json:"error"`
 }
 
-// Call invokes the RPC endpoint over HTTP (using browser fetch in WASM, or net/http in native Go).
+// Call invokes the RPC endpoint over HTTP (using browser fetch in WASM, or net/http/mocks in native Go).
 func (e Endpoint[Req, Resp]) Call(ctx context.Context, req Req) (Resp, error) {
 	var zero Resp
 	payload, err := wire.Marshal(req)
@@ -40,9 +59,9 @@ func (e Endpoint[Req, Resp]) Call(ctx context.Context, req Req) (Resp, error) {
 	if status < 200 || status >= 300 {
 		var eb errorBody
 		if wire.Unmarshal(body, &eb) == nil && eb.Error != "" {
-			return zero, fmt.Errorf("%s", eb.Error)
+			return zero, &HTTPError{Status: status, Message: eb.Error}
 		}
-		return zero, fmt.Errorf("rpc: %s %s failed with status %d", e.Method, e.Path, status)
+		return zero, &HTTPError{Status: status, Message: fmt.Sprintf("rpc: %s %s failed with status %d", e.Method, e.Path, status)}
 	}
 
 	var resp Resp

@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"encoding"
 	"errors"
 	"fmt"
 	"reflect"
@@ -70,14 +71,33 @@ func toJS(rv reflect.Value) (js.Value, error) {
 		}
 		return jsJSON.Call("parse", string(raw)), nil
 	}
-
-	switch rv.Kind() {
-	case reflect.Pointer, reflect.Interface:
+	// Handle pointers/interfaces early so nil values become JSON null before TextMarshaler checks.
+	if rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			return js.Null(), nil
 		}
+		if rv.CanInterface() {
+			if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
+				b, err := tm.MarshalText()
+				if err != nil {
+					return js.Undefined(), err
+				}
+				return js.ValueOf(string(b)), nil
+			}
+		}
 		return toJS(rv.Elem())
+	}
+	if rv.CanInterface() {
+		if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
+			b, err := tm.MarshalText()
+			if err != nil {
+				return js.Undefined(), err
+			}
+			return js.ValueOf(string(b)), nil
+		}
+	}
 
+	switch rv.Kind() {
 	case reflect.Bool:
 		return js.ValueOf(rv.Bool()), nil
 
@@ -125,31 +145,57 @@ func toJS(rv reflect.Value) (js.Value, error) {
 
 	case reflect.Struct:
 		obj := jsObject.New()
-		rt := rv.Type()
-		for i := range rt.NumField() {
-			sf := rt.Field(i)
-			if !sf.IsExported() {
-				continue
-			}
-			name, omitEmpty, skip := parseJSONTag(sf)
-			if skip {
-				continue
-			}
-			fv := rv.Field(i)
-			if omitEmpty && fv.IsZero() {
-				continue
-			}
-			val, err := toJS(fv)
-			if err != nil {
-				return js.Undefined(), err
-			}
-			obj.Set(name, val)
+		if err := writeStructFields(rv, obj); err != nil {
+			return js.Undefined(), err
 		}
 		return obj, nil
 
 	default:
 		return js.Undefined(), fmt.Errorf("wire: unsupported marshal kind %s", rv.Kind())
 	}
+}
+
+func writeStructFields(rv reflect.Value, obj js.Value) error {
+	rt := rv.Type()
+	for i := range rt.NumField() {
+		sf := rt.Field(i)
+		if !sf.IsExported() && !sf.Anonymous {
+			continue
+		}
+		fv := rv.Field(i)
+		// Flatten anonymous embedded structs when no explicit json name is set.
+		if sf.Anonymous && sf.Tag.Get("json") == "" {
+			embedded := fv
+			if embedded.Kind() == reflect.Pointer {
+				if embedded.IsNil() {
+					continue
+				}
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				if err := writeStructFields(embedded, obj); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if !sf.IsExported() {
+			continue
+		}
+		name, omitEmpty, skip := parseJSONTag(sf)
+		if skip {
+			continue
+		}
+		if omitEmpty && fv.IsZero() {
+			continue
+		}
+		val, err := toJS(fv)
+		if err != nil {
+			return err
+		}
+		obj.Set(name, val)
+	}
+	return nil
 }
 
 func fromJS(jv js.Value, rv reflect.Value) error {
@@ -161,14 +207,24 @@ func fromJS(jv js.Value, rv reflect.Value) error {
 		rv.Set(reflect.ValueOf(RawMessage(s)))
 		return nil
 	}
-
-	switch rv.Kind() {
-	case reflect.Pointer:
+	if rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			rv.Set(reflect.New(rv.Type().Elem()))
 		}
+		if jv.Type() == js.TypeString && rv.CanInterface() {
+			if tu, ok := rv.Interface().(encoding.TextUnmarshaler); ok {
+				return tu.UnmarshalText([]byte(jv.String()))
+			}
+		}
 		return fromJS(jv, rv.Elem())
+	}
+	if jv.Type() == js.TypeString && rv.CanAddr() && rv.Addr().CanInterface() {
+		if tu, ok := rv.Addr().Interface().(encoding.TextUnmarshaler); ok {
+			return tu.UnmarshalText([]byte(jv.String()))
+		}
+	}
 
+	switch rv.Kind() {
 	case reflect.Bool:
 		if jv.Type() == js.TypeBoolean {
 			rv.SetBool(jv.Bool())
@@ -230,31 +286,7 @@ func fromJS(jv js.Value, rv reflect.Value) error {
 		return nil
 
 	case reflect.Struct:
-		rt := rv.Type()
-		for i := range rt.NumField() {
-			sf := rt.Field(i)
-			if !sf.IsExported() {
-				continue
-			}
-			name, _, skip := parseJSONTag(sf)
-			if skip {
-				continue
-			}
-			fv := jv.Get(name)
-			if fv.IsUndefined() {
-				// Fallback to Go field name if tag didn't match (case-exact).
-				if name != sf.Name {
-					fv = jv.Get(sf.Name)
-				}
-			}
-			if fv.IsUndefined() || fv.IsNull() {
-				continue
-			}
-			if err := fromJS(fv, rv.Field(i)); err != nil {
-				return err
-			}
-		}
-		return nil
+		return readStructFields(jv, rv)
 
 	case reflect.Interface:
 		if rv.NumMethod() == 0 {
@@ -272,6 +304,50 @@ func fromJS(jv js.Value, rv reflect.Value) error {
 	default:
 		return fmt.Errorf("wire: unsupported unmarshal kind %s", rv.Kind())
 	}
+}
+
+func readStructFields(jv js.Value, rv reflect.Value) error {
+	rt := rv.Type()
+	for i := range rt.NumField() {
+		sf := rt.Field(i)
+		if !sf.IsExported() && !sf.Anonymous {
+			continue
+		}
+		fv := rv.Field(i)
+		if sf.Anonymous && sf.Tag.Get("json") == "" {
+			embedded := fv
+			if embedded.Kind() == reflect.Pointer {
+				if embedded.IsNil() {
+					embedded.Set(reflect.New(embedded.Type().Elem()))
+				}
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				if err := readStructFields(jv, embedded); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if !sf.IsExported() {
+			continue
+		}
+		name, _, skip := parseJSONTag(sf)
+		if skip {
+			continue
+		}
+		val := jv.Get(name)
+		if val.IsUndefined() && name != sf.Name {
+			val = jv.Get(sf.Name)
+		}
+		if val.IsUndefined() || val.IsNull() {
+			continue
+		}
+		if err := fromJS(val, fv); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseJSONTag(sf reflect.StructField) (name string, omitEmpty bool, skip bool) {
