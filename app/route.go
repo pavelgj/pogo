@@ -1,10 +1,10 @@
 package app
 
 import (
-	"encoding/json"
 	"strings"
 
 	"goui/ui"
+	"goui/wire"
 )
 
 // LayoutFunc wraps the active page Node on both server (SSR) and client (WASM).
@@ -78,7 +78,7 @@ type PageData struct {
 	Path   string            `json:"path"`
 	Title  string            `json:"title"`
 	Params map[string]string `json:"params,omitempty"`
-	Props  json.RawMessage   `json:"props"`
+	Props  wire.RawMessage   `json:"props"`
 }
 
 // Manifest describes hashed assets emitted by `goui build`.

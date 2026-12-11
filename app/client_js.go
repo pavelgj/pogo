@@ -3,19 +3,18 @@
 package app
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/url"
 	"sync"
 	"syscall/js"
 
 	"goui/ui"
+	"goui/wire"
 )
 
 type clientRoute struct {
 	pattern string
 	title   string
-	render  func(props json.RawMessage) (ui.Node, error)
+	render  func(props wire.RawMessage) (ui.Node, error)
 }
 
 // Client manages SSR hydration and client-side routing inside the browser WASM runtime.
@@ -39,10 +38,10 @@ func (c *Client) Register[P any](route RouteSpec[P]) {
 	c.routes = append(c.routes, clientRoute{
 		pattern: route.Pattern,
 		title:   route.Title,
-		render: func(raw json.RawMessage) (ui.Node, error) {
+		render: func(raw wire.RawMessage) (ui.Node, error) {
 			var props P
 			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &props); err != nil {
+				if err := wire.Unmarshal(raw, &props); err != nil {
 					return ui.Empty(), fmt.Errorf("decode route props for %s: %w", route.Pattern, err)
 				}
 			}
@@ -58,7 +57,7 @@ func (c *Client) Hydrate(selector string) {
 	dataEl := doc.Call("getElementById", "__GOUI_DATA__")
 	if !dataEl.IsNull() && !dataEl.IsUndefined() {
 		raw := dataEl.Get("textContent").String()
-		if err := json.Unmarshal([]byte(raw), &c.current); err != nil {
+		if err := wire.Unmarshal([]byte(raw), &c.current); err != nil {
 			consoleError("goui: failed to parse __GOUI_DATA__: " + err.Error())
 		}
 	}
@@ -132,7 +131,8 @@ func (c *Client) navigate(path string, pushState bool) {
 	}
 
 	go func() {
-		dataURL := "/_goui/data?path=" + url.QueryEscape(target)
+		encoded := js.Global().Call("encodeURIComponent", target).String()
+		dataURL := "/_goui/data?path=" + encoded
 		raw, err := fetchText(dataURL)
 		if err != nil {
 			consoleError("goui: navigation failed: " + err.Error())
@@ -146,7 +146,7 @@ func (c *Client) navigate(path string, pushState bool) {
 		}
 
 		var next PageData
-		if err := json.Unmarshal(raw, &next); err != nil {
+		if err := wire.Unmarshal(raw, &next); err != nil {
 			consoleError("goui: decode route data failed: " + err.Error())
 			c.mu.Lock()
 			c.loading = false

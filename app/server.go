@@ -16,6 +16,7 @@ import (
 
 	"goui/rpc"
 	"goui/ui"
+	"goui/wire"
 )
 
 // ServerConfig configures the full-stack SSR and API HTTP server.
@@ -39,7 +40,7 @@ func Param(r *http.Request, name string) string {
 type serverRoute struct {
 	pattern string
 	title   string
-	load    func(ctx context.Context, r *http.Request) (propsJSON json.RawMessage, node ui.Node, err error)
+	load    func(ctx context.Context, r *http.Request) (propsJSON wire.RawMessage, node ui.Node, err error)
 }
 
 // Server serves SSR HTML pages, /_goui/data navigation payloads, typed RPC endpoints,
@@ -112,7 +113,7 @@ func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Contex
 	s.routes = append(s.routes, serverRoute{
 		pattern: route.Pattern,
 		title:   route.Title,
-		load: func(ctx context.Context, r *http.Request) (json.RawMessage, ui.Node, error) {
+		load: func(ctx context.Context, r *http.Request) (wire.RawMessage, ui.Node, error) {
 			var props P
 			if load != nil {
 				var err error
