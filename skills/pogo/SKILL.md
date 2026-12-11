@@ -1,0 +1,216 @@
+---
+name: pogo
+description: Build, test, and bundle full-stack Go web applications with the pogo framework (github.com/pavelgj/pogo), including SSR, WASM hydration, Go 1.27 generic hook methods, client-side routing, typed JSON RPCs, and pure-Go uitest component tests. Use when creating or modifying a pogo project, writing pogo UI components, routes, loaders, RPCs, or tests, or running pogo CLI commands (new, dev, build, test).
+---
+
+# pogo Framework Guide
+
+`pogo` (`github.com/pavelgj/pogo`) is a 100% Go full-stack web framework requiring **Go 1.27+** (generic methods) and optionally **TinyGo 0.42+** for small production WASM bundles.
+
+For the full list of element builders, attributes, events, router methods, `uitest` helpers, and config options, read `references/api.md` when needed.
+
+## Project Layout
+
+```text
+my-app/
+├── pogo.json            # CLI config (server, client, public, out, addr, compiler)
+├── shared/              # Shared by BOTH native server and WASM client (no net/http!)
+│   ├── routes.go        # app.DefineRoute, rpc.Define, shared domain structs
+│   ├── layout.go        # Shared Layout + optional NotFoundPage
+│   └── *.go / *_test.go # Pages, components, and pure-Go uitest tests
+├── cmd/server/main.go   # Native Go HTTP server: route loaders, RPC handlers, middleware
+├── cmd/client/main.go   # //go:build js && wasm entrypoint: registers routes + Hydrate("#app")
+└── public/              # Static assets served under /public/ (content-hashed in prod)
+```
+
+## CLI Workflow
+
+If `pogo` is not on `PATH`, install it or invoke it with `go run`:
+
+```bash
+# Install globally (`pogo` binary in $GOPATH/bin):
+go install github.com/pavelgj/pogo@latest
+
+# Zero-install (or alias it for convenience):
+go run github.com/pavelgj/pogo@latest <command>
+alias pogo="go run github.com/pavelgj/pogo@latest"
+
+# Or pin per-project (Go 1.24+ tool directive):
+go get -tool github.com/pavelgj/pogo
+go tool pogo <command>
+```
+
+(Inside a local clone of the `pogo` repository itself, use `go run . <command>`.)
+
+Common commands (shown with `pogo`; substitute `go run github.com/pavelgj/pogo@latest` if not installed):
+
+```bash
+pogo new my-app                                    # Scaffold a starter project
+pogo dev                                           # Live-reload dev server (Go WASM, ~170ms rebuilds)
+pogo test -v ./...                                 # Pure-Go unit, SSR, hydration, and mocked-RPC tests
+pogo build --compiler tinygo --analyze             # Optimized prod build (TinyGo + wasm-opt + gzip/brotli)
+./dist/server                                      # Run built production server (auto-detects dist/manifest.json)
+```
+
+Use `--compiler go` during development for fast rebuilds and `--compiler tinygo` for production bundles.
+
+## Core Patterns
+
+### 1. Define Shared Routes and Typed RPCs (`shared/routes.go`)
+
+Keep `shared/` free of `net/http` and `encoding/json` so the WASM client stays small and TinyGo-compatible.
+
+```go
+package shared
+
+import (
+	"github.com/pavelgj/pogo/app"
+	"github.com/pavelgj/pogo/rpc"
+)
+
+type Todo struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Done  bool   `json:"done"`
+}
+
+type TodosProps struct {
+	Items []Todo `json:"items"`
+}
+
+var TodosRoute = app.DefineRoute("/todos", "Todos", TodosPage)
+
+var TodoDetailRoute = app.DefineRoute("/todos/:id", "Todo", TodoDetailPage).
+	WithHead(func(p TodoDetailProps) app.Head {
+		return app.Head{Title: p.Item.Title, Description: "Todo #" + p.Item.ID}
+	})
+
+var CreateTodoRPC = rpc.Define[CreateTodoReq, Todo]("POST", "/api/todos")
+```
+
+### 2. Write Components with Go 1.27 Generic Hook Methods (`shared/*.go`)
+
+```go
+func Counter(c *ui.Ctx, initial int) ui.Node {
+	count, setCount := c.UseState(initial)
+	doubled := c.UseMemo(func() int { return count * 2 }, count)
+	inputRef := c.UseDOMRef()
+
+	c.UseEffect(func() func() {
+		// Runs on mount and whenever count changes (browser only; skipped during SSR).
+		return nil
+	}, count)
+
+	return ui.Div(ui.Class("card"),
+		ui.H2(ui.Textf("Count: %d (2x: %d)", count, doubled)),
+		ui.Input(ui.AttachRef(inputRef), ui.Placeholder("Note")),
+		ui.Button(ui.OnClick(func() { setCount(count + 1) }), ui.Text("+1")),
+	)
+}
+```
+
+Use `rpc.UseMutation` inside pages to manage pending/error state and safely ignore completions after unmount:
+
+```go
+create := rpc.UseMutation(c, CreateTodoRPC)
+items, updateItems := c.UseStateFunc(props.Items)
+
+addTodo := func() {
+	create.Run(CreateTodoReq{Title: draft}, func(created Todo) {
+		updateItems(func(prev []Todo) []Todo {
+			return append(append([]Todo(nil), prev...), created)
+		})
+	})
+}
+```
+
+### 3. Wire Server and WASM Client
+
+Server (`cmd/server/main.go`):
+
+```go
+srv := app.NewServer(app.ServerConfig{
+	Layout:       shared.Layout,
+	Stylesheets:  []string{"/public/styles.css"},
+	NotFoundView: shared.NotFoundPage,
+})
+srv.Use(myMiddleware)
+
+srv.HandleRoute(shared.TodoDetailRoute, func(ctx context.Context, r *http.Request) (shared.TodoDetailProps, error) {
+	item, ok := store.Get(app.Param(r, "id"))
+	if !ok {
+		return shared.TodoDetailProps{}, app.NotFound() // or app.Redirect("/login")
+	}
+	return shared.TodoDetailProps{Item: item}, nil
+})
+
+srv.HandleRPC(shared.CreateTodoRPC, func(ctx context.Context, req shared.CreateTodoReq) (shared.Todo, error) {
+	if req.Title == "" {
+		return shared.Todo{}, rpc.StatusError(http.StatusUnprocessableEntity, "title is required")
+	}
+	return store.Add(req.Title), nil
+})
+
+log.Fatal(srv.ListenAndServe())
+```
+
+Client (`cmd/client/main.go`, must have `//go:build js && wasm`):
+
+```go
+//go:build js && wasm
+
+package main
+
+import (
+	"github.com/pavelgj/pogo/app"
+	"my-app/shared"
+)
+
+func main() {
+	client := app.NewClient(shared.Layout)
+	client.SetNotFoundView(shared.NotFoundPage)
+	client.Register(shared.TodosRoute)
+	client.Register(shared.TodoDetailRoute)
+	client.Hydrate("#app") // blocks forever to service browser events
+}
+```
+
+### 4. Test Components and RPC Flows in Pure Go (`shared/*_test.go`)
+
+```go
+func TestTodosPage(t *testing.T) {
+	rpc.Mock(t, CreateTodoRPC, func(_ context.Context, req CreateTodoReq) (Todo, error) {
+		return Todo{ID: "99", Title: req.Title}, nil
+	})
+
+	screen := uitest.Hydrate(ui.C(TodosPage, TodosProps{}))
+	screen.ByTestID("todo-input").Input("Ship it")
+	screen.ByTag("form").Submit()
+
+	if !strings.Contains(screen.Text(), "Ship it") {
+		t.Fatalf("expected added todo, got %q", screen.Text())
+	}
+}
+```
+
+`rpc.Mock` runs mocked `rpc.UseMutation` calls synchronously so tests stay deterministic without `time.Sleep`.
+
+## Guardrails and Common Pitfalls
+
+- **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. `pogo/wire` uses browser `JSON.parse`/`JSON.stringify` on WASM (`json:"..."` tags, embedded structs, and `encoding.TextMarshaler` work automatically). Run `pogo build --compiler tinygo --analyze` to catch accidental bloat.
+- **Isolate stateful child components**: Mount child components with `ui.C(Child, props)` or `ui.C0(Child)` (not by calling `Child(c, props)` directly) so each instance gets its own hook state.
+- **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render.
+- **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
+- **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render.
+- **Key dynamic lists**: Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component) inside `ui.Map(...)`.
+- **Register routes on both sides**: Every route added to `srv.HandleRoute` in `cmd/server/main.go` must also be registered via `client.Register` in `cmd/client/main.go`.
+- **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.
+- **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime.
+
+## Verification Checklist
+
+After implementing or modifying a pogo feature:
+
+1. Run `go test -race ./...` to verify unit, SSR, hydration, and mocked-RPC tests.
+2. Verify WASM compilation: `GOOS=js GOARCH=wasm go build ./cmd/client`.
+3. If TinyGo is installed, verify bundle health: `pogo build --compiler tinygo --analyze`.
