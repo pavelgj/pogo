@@ -13,7 +13,6 @@ import (
 
 	"goui/app"
 	"goui/examples/demo/shared"
-	"goui/rpc"
 )
 
 type todoStore struct {
@@ -87,31 +86,31 @@ func main() {
 	})
 
 	// SSR page routes + server data loaders.
-	app.HandleRoute(srv, shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
+	srv.HandleRoute(shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
 		return shared.HomeProps{
 			InitialCount: 3,
 			ServerTime:   time.Now().Format(time.TimeOnly),
 		}, nil
 	})
 
-	app.HandleRoute(srv, shared.TodosRoute, func(ctx context.Context, r *http.Request) (shared.TodosProps, error) {
+	srv.HandleRoute(shared.TodosRoute, func(ctx context.Context, r *http.Request) (shared.TodosProps, error) {
 		return shared.TodosProps{Items: store.List()}, nil
 	})
 
-	app.HandleRoute(srv, shared.AboutRoute, func(ctx context.Context, r *http.Request) (shared.AboutProps, error) {
+	srv.HandleRoute(shared.AboutRoute, func(ctx context.Context, r *http.Request) (shared.AboutProps, error) {
 		return shared.AboutProps{GoVersion: runtime.Version()}, nil
 	})
 
 	// Typed JSON RPC endpoints.
-	rpc.Handle(srv.Mux(), shared.CreateTodoRPC, func(ctx context.Context, req shared.CreateTodoReq) (shared.Todo, error) {
+	srv.HandleRPC(shared.CreateTodoRPC, func(ctx context.Context, req shared.CreateTodoReq) (shared.Todo, error) {
 		return store.Add(req.Title)
 	})
 
-	rpc.Handle(srv.Mux(), shared.ToggleTodoRPC, func(ctx context.Context, req shared.ToggleTodoReq) (shared.Todo, error) {
+	srv.HandleRPC(shared.ToggleTodoRPC, func(ctx context.Context, req shared.ToggleTodoReq) (shared.Todo, error) {
 		return store.Toggle(req.ID)
 	})
 
-	rpc.Handle(srv.Mux(), shared.DeleteTodoRPC, func(ctx context.Context, req shared.DeleteTodoReq) (shared.DeleteTodoResp, error) {
+	srv.HandleRPC(shared.DeleteTodoRPC, func(ctx context.Context, req shared.DeleteTodoReq) (shared.DeleteTodoResp, error) {
 		return shared.DeleteTodoResp{Deleted: store.Delete(req.ID)}, nil
 	})
 

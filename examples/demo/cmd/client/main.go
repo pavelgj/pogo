@@ -9,9 +9,9 @@ import (
 
 func main() {
 	client := app.NewClient(shared.Layout)
-	app.RegisterClientRoute(client, shared.HomeRoute)
-	app.RegisterClientRoute(client, shared.TodosRoute)
-	app.RegisterClientRoute(client, shared.AboutRoute)
+	client.Register(shared.HomeRoute)
+	client.Register(shared.TodosRoute)
+	client.Register(shared.AboutRoute)
 
 	client.Hydrate("#app")
 }

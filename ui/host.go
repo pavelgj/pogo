@@ -1,0 +1,28 @@
+package ui
+
+// HostNode is an opaque handle to a real DOM node (js.Value in browser WASM,
+// or an in-memory node in uitest).
+type HostNode any
+
+// Host abstracts DOM manipulation so the same reconciler runs in the browser
+// (via syscall/js) and in pure-Go unit tests (uitest).
+type Host interface {
+	CreateElement(tag string) HostNode
+	CreateText(text string) HostNode
+	SetAttr(node HostNode, name, value string)
+	RemoveAttr(node HostNode, name string)
+	SetProp(node HostNode, name string, value any)
+	SetText(node HostNode, text string)
+	AddEventListener(node HostNode, event string, handler func(Event)) (cleanup func())
+	InsertBefore(parent, child, before HostNode)
+	RemoveChild(parent, child HostNode)
+
+	// Tree inspection used for SSR hydration.
+	FirstChild(parent HostNode) HostNode
+	NextSibling(node HostNode) HostNode
+	NodeTag(node HostNode) string // lowercase tag for elements, "" for text/other nodes
+
+	// ScheduleFlush schedules a batched re-render flush (e.g. queueMicrotask in browser,
+	// or synchronous callback in tests).
+	ScheduleFlush(fn func())
+}

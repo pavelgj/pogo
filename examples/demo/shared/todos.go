@@ -16,13 +16,13 @@ const (
 )
 
 func TodosPage(c *ui.Ctx, props TodosProps) ui.Node {
-	items, updateItems := ui.UseStateFunc(c, props.Items)
-	draft, setDraft := ui.UseState(c, "")
-	filter, setFilter := ui.UseState(c, filterAll)
-	errMsg, setErrMsg := ui.UseState(c, "")
-	busy, setBusy := ui.UseState(c, false)
+	items, updateItems := c.UseStateFunc(props.Items)
+	draft, setDraft := c.UseState("")
+	filter, setFilter := c.UseState(filterAll)
+	errMsg, setErrMsg := c.UseState("")
+	busy, setBusy := c.UseState(false)
 
-	visible := ui.UseMemo(c, func() []Todo {
+	visible := c.UseMemo(func() []Todo {
 		out := make([]Todo, 0, len(items))
 		for _, t := range items {
 			if filter == filterActive && t.Done {

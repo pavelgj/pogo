@@ -15,14 +15,14 @@ func HomePage(c *ui.Ctx, props HomeProps) ui.Node {
 }
 
 func Counter(c *ui.Ctx, initial int) ui.Node {
-	count, setCount := ui.UseState(c, initial)
-	step, setStep := ui.UseState(c, 1)
+	count, setCount := c.UseState(initial)
+	step, setStep := c.UseState(1)
 
-	doubled := ui.UseMemo(c, func() int {
+	doubled := c.UseMemo(func() int {
 		return count * 2
 	}, count)
 
-	ui.UseEffect(c, func() func() {
+	c.UseEffect(func() func() {
 		// Runs on mount and whenever count changes (browser only; skipped in SSR).
 		return nil
 	}, count)
