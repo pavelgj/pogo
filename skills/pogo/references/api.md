@@ -26,6 +26,7 @@
 - HTML: `El(tag, items...)`, `Div`, `Span`, `P`, `H1`-`H4`, `A`, `Button`, `Input`, `TextArea`, `Label`, `Form`, `Ul`, `Ol`, `Li`, `Nav`, `Header`, `Main`, `Footer`, `Section`, `Article`, `Code`, `Pre`, `Strong`, `Em`, `Small`, `Hr`, `Br`, `Img`, `Table`, `Thead`, `Tbody`, `Tr`, `Th`, `Td`, `Select`, `Option`; document-level (for `ServerConfig.Document`): `Html`, `Head`, `Body`, `Meta`, `Link`, `Script`
 - SVG (`SVGNamespace`): `ElNS(ns, tag, items...)`, `Svg`, `G`, `Path`, `Circle`, `Rect`, `Line`, `Polyline`, `Polygon` + `ViewBox`, `D`, `Fill`, `Stroke`, `StrokeWidth`, `StrokeLinecap`, `StrokeLinejoin`, `Width`, `Height`, `Cx`, `Cy`, `R`, `X`, `Y`, `Rx`, `Ry`
 - Attributes & props: `Attr(k, v)`, `BoolAttr(k, on)`, `Class(names...)` (merges multiple calls), `ID`, `Href`, `Src`, `Alt`, `Type`, `Name`, `Placeholder`, `Title`, `Role`, `Style`, `Target`, `Rel`, `Data(k, v)`, `Aria(k, v)`, `Disabled`, `AutoFocus`, `Required`, `Selected`, `Lang`, `Defer`, `Async`, `Value` (controlled), `Checked` (controlled), `UnsafeHTML(raw)`, `AttachRef(domRef)`
+- Name and URL safety: `El`/`ElNS`/`Attr`/`BoolAttr` (and `Data`/`Aria` keys) panic on names that aren't plain ASCII tag/attribute names, and `Attr`/`BoolAttr` panic on any `on*` name (inline JS handlers); use `ui.On(event, fn)` / `ui.OnClick` instead. `Href`, `Src` and `Attr` on `href`/`src`/`action`/`formaction`/`xlink:href` replace `javascript:`, `vbscript:` and non-media `data:` URLs with `ui.BlockedURL` (`data:image/png` etc. still work).
 
 ### Events
 - `On(eventName, func(ui.Event))` (works for custom Web Component events too)
@@ -47,7 +48,7 @@ client.Register(shared.Routes...)
 - Client safety net for routes the server serves but the client lacks: a console error (plus the overlay under `pogo dev`, which also diffs the full route lists on load), no hydration on that page (SSR markup stays intact), and a full page load instead of SPA navigation. SSR error pages carry `Status`/`Error` in the payload, so the client hydrates the same error view.
 - `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`). `Meta` keys prefixed `og:`, `article:`, `profile:`, `fb:` render as `<meta property=...>`, others as `<meta name=...>`; client navigation replaces them.
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
-- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
+- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. `Navigate`/`Replace` accept same-origin paths (`"/todos?f=1"`) or a query on the current path (`"?f=1"`); other URLs are ignored with a console error. Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
 
 ```go
 var went string
@@ -69,6 +70,12 @@ client.RegisterAppData(SessionData)
 client.RegisterAppData(FlagsData)
 ```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
+- `app.Redirect` locations must be a path (`"/login"`) or an absolute http(s) URL (others fail with a 500). For user-supplied targets use `app.SafeRedirectPath(raw, fallback)`, which returns `raw` only for same-origin paths:
+
+```go
+next := app.SafeRedirectPath(r.URL.Query().Get("next"), "/") // rejects //evil, /\evil, https://evil, javascript:
+return props, app.Redirect(next)
+```
 - Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView, Routes, Document, MaxBodyBytes, CrossOriginProtection, DisableCrossOriginProtection})`, `srv.Use(mw)`, `app.IsDataRequest(r)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
 - `ServerConfig.Document func(c *ui.Ctx, d app.DocumentParts) ui.Node` customizes the HTML document: `<html>`/`<body>` attributes and extra `<head>` tags (favicon, fonts, CDN scripts, analytics). It runs server-side only (never hydrated) inside the request's app data and router providers, so `app.UseAppData` works (e.g. a theme class from the session). It must render `d.App` and `d.Scripts` (the response is a 500 otherwise); put `d.Head` (charset, viewport, title, managed meta, `Stylesheets`) in `<head>`. `d.Asset("/public/x")` returns the content-hashed URL in prod. Nil renders the default document.
 

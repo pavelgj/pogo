@@ -19,8 +19,11 @@ func Textf(format string, args ...any) Node {
 }
 
 // El creates an element node with the given HTML tag and items.
+// It panics if tag is not a valid element name.
 func El(tag string, items ...Item) Node {
-	el := &Element{tag: strings.ToLower(tag)}
+	tag = strings.ToLower(tag)
+	checkTagName("ui.El", tag)
+	el := &Element{tag: tag}
 	for _, it := range items {
 		if it != nil {
 			it.applyTo(el)
@@ -83,15 +86,32 @@ func Meta(items ...Item) Node   { return El("meta", items...) }
 func Link(items ...Item) Node   { return El("link", items...) }
 func Script(items ...Item) Node { return El("script", items...) }
 
-// Attr sets an arbitrary HTML attribute.
+// Attr sets an arbitrary HTML attribute. It panics if name is not a valid
+// attribute name or is an inline event handler ("onclick"; use ui.On instead).
+// Values of URL attributes (href, src, action, formaction, xlink:href) with a
+// scheme that can run script, such as "javascript:", are replaced by BlockedURL.
 func Attr(name, value string) Item {
+	checkAttrName("ui.Attr", name)
+	if isURLAttr(name) {
+		value = sanitizeURL(value)
+	}
+	return attr(name, value)
+}
+
+// attr sets an attribute whose name is a known-good constant.
+func attr(name, value string) Item {
 	return itemFunc(func(el *Element) {
 		el.setAttr(name, value)
 	})
 }
 
-// BoolAttr sets a boolean HTML attribute when on is true.
+// BoolAttr sets a boolean HTML attribute when on is true. It validates name like Attr.
 func BoolAttr(name string, on bool) Item {
+	checkAttrName("ui.BoolAttr", name)
+	return boolAttr(name, on)
+}
+
+func boolAttr(name string, on bool) Item {
 	return itemFunc(func(el *Element) {
 		if on {
 			el.setAttr(name, "")
@@ -132,27 +152,27 @@ func Class(names ...string) Item {
 	})
 }
 
-func ID(id string) Item          { return Attr("id", id) }
-func Href(url string) Item       { return Attr("href", url) }
-func Src(url string) Item        { return Attr("src", url) }
-func Alt(text string) Item       { return Attr("alt", text) }
-func Type(t string) Item         { return Attr("type", t) }
-func Name(n string) Item         { return Attr("name", n) }
-func Placeholder(p string) Item  { return Attr("placeholder", p) }
-func Title(t string) Item        { return Attr("title", t) }
-func Role(r string) Item         { return Attr("role", r) }
-func Style(css string) Item      { return Attr("style", css) }
-func Target(t string) Item       { return Attr("target", t) }
-func Rel(r string) Item          { return Attr("rel", r) }
+func ID(id string) Item          { return attr("id", id) }
+func Href(url string) Item       { return attr("href", sanitizeURL(url)) }
+func Src(url string) Item        { return attr("src", sanitizeURL(url)) }
+func Alt(text string) Item       { return attr("alt", text) }
+func Type(t string) Item         { return attr("type", t) }
+func Name(n string) Item         { return attr("name", n) }
+func Placeholder(p string) Item  { return attr("placeholder", p) }
+func Title(t string) Item        { return attr("title", t) }
+func Role(r string) Item         { return attr("role", r) }
+func Style(css string) Item      { return attr("style", css) }
+func Target(t string) Item       { return attr("target", t) }
+func Rel(r string) Item          { return attr("rel", r) }
 func Data(name, val string) Item { return Attr("data-"+name, val) }
 func Aria(name, val string) Item { return Attr("aria-"+name, val) }
-func Disabled(on bool) Item      { return BoolAttr("disabled", on) }
-func AutoFocus(on bool) Item     { return BoolAttr("autofocus", on) }
-func Required(on bool) Item      { return BoolAttr("required", on) }
-func Selected(on bool) Item      { return BoolAttr("selected", on) }
-func Lang(l string) Item         { return Attr("lang", l) }
-func Defer(on bool) Item         { return BoolAttr("defer", on) }
-func Async(on bool) Item         { return BoolAttr("async", on) }
+func Disabled(on bool) Item      { return boolAttr("disabled", on) }
+func AutoFocus(on bool) Item     { return boolAttr("autofocus", on) }
+func Required(on bool) Item      { return boolAttr("required", on) }
+func Selected(on bool) Item      { return boolAttr("selected", on) }
+func Lang(l string) Item         { return attr("lang", l) }
+func Defer(on bool) Item         { return boolAttr("defer", on) }
+func Async(on bool) Item         { return boolAttr("async", on) }
 
 // Value sets both the HTML attribute (for SSR) and the live DOM property (for controlled inputs).
 func Value(v string) Item {

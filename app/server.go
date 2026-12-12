@@ -430,6 +430,15 @@ func (s *Server) match(escapedPath string) (*serverRoute, map[string]string) {
 	return nil, nil
 }
 
+// checkRedirect rejects app.Redirect locations a browser could resolve off-site
+// without the app meaning to ("//host", "/\host") or that aren't URLs to load.
+func checkRedirect(redir *RedirectError) error {
+	if isRedirectTarget(redir.Location) {
+		return nil
+	}
+	return fmt.Errorf("app.Redirect(%q): location must be a path like \"/login\" or an http(s) URL; use app.SafeRedirectPath for user input", redir.Location)
+}
+
 // internalError returns the message to show the client for an unexpected (untyped)
 // error: the error itself in DevMode, otherwise a generic text, with the details
 // logged so they aren't lost.
@@ -497,8 +506,10 @@ func (s *Server) writeDataError(w http.ResponseWriter, r *http.Request, path, ra
 	w.Header().Set("Cache-Control", "no-store")
 	var redir *RedirectError
 	if errors.As(err, &redir) {
-		_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
-		return
+		if err = checkRedirect(redir); err == nil {
+			_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
+			return
+		}
 	}
 	var status int
 	var msg string
@@ -597,12 +608,14 @@ func providers(wrapAppData func(ui.Node) ui.Node, state RouterState) func(ui.Nod
 func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetPath, rawQuery string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node, err error) {
 	var redir *RedirectError
 	if errors.As(err, &redir) {
-		code := redir.Code
-		if code < 300 || code >= 400 {
-			code = http.StatusFound
+		if err = checkRedirect(redir); err == nil {
+			code := redir.Code
+			if code < 300 || code >= 400 {
+				code = http.StatusFound
+			}
+			http.Redirect(w, r, redir.Location, code)
+			return
 		}
-		http.Redirect(w, r, redir.Location, code)
-		return
 	}
 	var routeErr *RouteError
 	if errors.As(err, &routeErr) {

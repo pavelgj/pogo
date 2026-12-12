@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -250,8 +251,15 @@ func formatFullURL(path, rawQuery string) string {
 }
 
 func (c *Client) navigate(rawURL string, mode navMode) {
-	if !isInternalHref(rawURL) {
-		js.Global().Get("location").Call("assign", rawURL)
+	if strings.HasPrefix(rawURL, "?") {
+		c.mu.Lock()
+		rawURL = c.current.Path + rawURL
+		c.mu.Unlock()
+	}
+	// Only same-origin paths: router.Navigate(userInput) must not become an open
+	// redirect or run a "javascript:" URL. Links to other sites are plain <a>s.
+	if !isLocalPath(rawURL) {
+		consoleError("pogo: router navigation to " + strconv.Quote(rawURL) + " ignored: only same-origin paths like \"/todos\" are allowed (use an <a href> or window.location for external URLs)")
 		return
 	}
 	targetPath, rawQuery := SplitURL(rawURL)
@@ -320,7 +328,16 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			c.mu.Lock()
 			c.loading = false
 			c.mu.Unlock()
-			c.navigate(next.Redirect, navReplace)
+			// The server only sends local paths or http(s) URLs (see app.Redirect);
+			// re-check so nothing else ever reaches location.assign.
+			switch {
+			case isLocalPath(next.Redirect):
+				c.navigate(next.Redirect, navReplace)
+			case isHTTPURL(next.Redirect):
+				c.fullLoad(mode, next.Redirect)
+			default:
+				consoleError("pogo: ignored unsafe redirect to " + strconv.Quote(next.Redirect))
+			}
 			return
 		}
 
@@ -371,6 +388,12 @@ func (c *Client) fullLoad(mode navMode, url string) {
 // updateHistory records url in the session history. Pop and reload navigations already
 // sit on the right entry, so they leave history alone.
 func (c *Client) updateHistory(mode navMode, url string) {
+	// pushState throws (crashing the WASM instance) for cross-origin URLs; navigate
+	// only produces local paths, so this is a backstop.
+	if !isLocalPath(url) {
+		consoleError("pogo: refusing to record non-local URL " + strconv.Quote(url) + " in history")
+		return
+	}
 	switch mode {
 	case navPush:
 		js.Global().Get("history").Call("pushState", js.Null(), "", url)

@@ -175,6 +175,10 @@ type RouterState struct {
 	Query    map[string][]string
 	Params   map[string]string
 	Loading  bool
+	// Navigate and Replace move within the app: url must be a same-origin path
+	// ("/todos?filter=done") or a query on the current path ("?filter=done").
+	// Anything else (external or "javascript:" URLs) is ignored with a console
+	// error, so passing user input such as ?next= can't redirect off-site.
 	Navigate func(url string)
 	Replace  func(url string)
 	Reload   func()
@@ -211,21 +215,11 @@ type linkProps struct {
 	items []ui.Item
 }
 
-func isInternalHref(href string) bool {
-	if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(href, "//") {
-		return false
-	}
-	if strings.Contains(href, "://") || strings.HasPrefix(href, "mailto:") || strings.HasPrefix(href, "tel:") {
-		return false
-	}
-	return true
-}
-
 func linkComponent(c *ui.Ctx, p linkProps) ui.Node {
 	router := UseRouter(c)
 	all := make([]ui.Item, 0, len(p.items)+2)
 	all = append(all, ui.Href(p.href), ui.OnClickEvent(func(e ui.Event) {
-		if router.Navigate == nil || !isInternalHref(p.href) {
+		if router.Navigate == nil || !isLocalPath(p.href) {
 			return
 		}
 		// Let the browser handle Cmd/Ctrl/Shift/Alt clicks and non-left mouse buttons (e.g. open in new tab).
@@ -287,12 +281,18 @@ func (e *RedirectError) Error() string {
 	return fmt.Sprintf("redirect (%d) to %s", e.Code, e.Location)
 }
 
-// Redirect returns a 302 redirect error from a route loader.
+// Redirect returns a 302 redirect error from a route loader. location must be a
+// same-origin path ("/login") or an absolute http(s) URL; anything else fails the
+// request with a 500. For locations taken from the request (?next=), use
+// SafeRedirectPath so users can't be sent off-site:
+//
+//	return props, app.Redirect(app.SafeRedirectPath(r.URL.Query().Get("next"), "/"))
 func Redirect(location string) error {
 	return &RedirectError{Code: 302, Location: location}
 }
 
-// RedirectStatus returns a redirect error with an explicit 3xx status code.
+// RedirectStatus returns a redirect error with an explicit 3xx status code. See
+// Redirect for the allowed locations.
 func RedirectStatus(code int, location string) error {
 	return &RedirectError{Code: code, Location: location}
 }
@@ -368,6 +368,42 @@ func isLocalPath(p string) bool {
 		}
 	}
 	return true
+}
+
+// SafeRedirectPath returns raw if it is a same-origin path ("/account?tab=2") and
+// fallback otherwise. Use it on redirect targets that come from users, such as a
+// ?next= parameter after login: it rejects "https://evil.example", "//evil.example",
+// "/\evil.example" and "javascript:" URLs, all of which a browser would follow
+// off-site or execute.
+func SafeRedirectPath(raw, fallback string) string {
+	if isLocalPath(raw) {
+		return raw
+	}
+	return fallback
+}
+
+// isRedirectTarget reports whether loc is allowed in app.Redirect: a local path
+// or an absolute http(s) URL chosen by the app.
+func isRedirectTarget(loc string) bool {
+	return isLocalPath(loc) || isHTTPURL(loc)
+}
+
+func isHTTPURL(u string) bool {
+	var rest string
+	switch {
+	case len(u) > 7 && strings.EqualFold(u[:7], "http://"):
+		rest = u[7:]
+	case len(u) > 8 && strings.EqualFold(u[:8], "https://"):
+		rest = u[8:]
+	default:
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if c := rest[i]; c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return rest[0] != '/' && rest[0] != '\\'
 }
 
 // SplitURL splits a URL path+query (e.g. "/todos?filter=done#top") into clean path and raw query.

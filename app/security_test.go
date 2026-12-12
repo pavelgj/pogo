@@ -215,3 +215,55 @@ func TestAppDataPagesArePrivate(t *testing.T) {
 		t.Errorf("page without app data Cache-Control = %q, want unset", got)
 	}
 }
+
+func TestSafeRedirectPath(t *testing.T) {
+	for raw, want := range map[string]string{
+		"/account?tab=2":           "/account?tab=2",
+		"https://evil.example":     "/",
+		"//evil.example":           "/",
+		`/\evil.example`:           "/",
+		"/\t/evil.example":         "/",
+		"javascript://%0aalert(1)": "/",
+		"account":                  "/",
+		"":                         "/",
+	} {
+		if got := app.SafeRedirectPath(raw, "/"); got != want {
+			t.Errorf("SafeRedirectPath(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestRedirectLocationsAreValidated(t *testing.T) {
+	loginR := app.DefineRoute("/login", "Login", func(c *ui.Ctx, _ struct{}) ui.Node { return ui.Empty() })
+	srv := app.NewServer(app.ServerConfig{})
+	srv.HandleRoute(loginR, func(_ context.Context, r *http.Request) (struct{}, error) {
+		return struct{}{}, app.Redirect(r.URL.Query().Get("to"))
+	})
+	h := srv.Handler()
+	for to, want := range map[string]string{
+		"/home":                    "/home",
+		"https://accounts.example": "https://accounts.example",
+		`/\evil.example`:           "",
+		"//evil.example":           "",
+		"javascript:alert(1)":      "",
+	} {
+		target := "/login?to=" + url.QueryEscape(to)
+		resp, _ := serve(h, httptest.NewRequest(http.MethodGet, target, nil))
+		if got := resp.Header.Get("Location"); got != want || (want == "" && resp.StatusCode != http.StatusInternalServerError) {
+			t.Errorf("SSR redirect to %q: %d Location=%q", to, resp.StatusCode, got)
+		}
+		resp, body := serve(h, httptest.NewRequest(http.MethodGet, dataURL(target), nil))
+		var pd app.PageData
+		_ = json.Unmarshal([]byte(body), &pd)
+		if pd.Redirect != want || (want == "" && resp.StatusCode != http.StatusInternalServerError) {
+			t.Errorf("data redirect to %q: %d %+v", to, resp.StatusCode, pd)
+		}
+	}
+}
+
+func TestLinkSanitizesHref(t *testing.T) {
+	html := ui.RenderToString(app.Link("javascript:alert(1)", ui.Text("x")))
+	if strings.Contains(html, "javascript") || !strings.Contains(html, ui.BlockedURL) {
+		t.Errorf("Link rendered %s", html)
+	}
+}

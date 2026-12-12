@@ -4,7 +4,9 @@ package ui
 const SVGNamespace = "http://www.w3.org/2000/svg"
 
 // ElNS creates an element in an explicit XML namespace (e.g. SVGNamespace).
+// It panics if tag is not a valid element name.
 func ElNS(ns, tag string, items ...Item) Node {
+	checkTagName("ui.ElNS", tag)
 	el := &Element{tag: tag, ns: ns}
 	for _, it := range items {
 		if it != nil {
@@ -29,19 +31,19 @@ func Polyline(items ...Item) Node { return ElNS(SVGNamespace, "polyline", items.
 func Polygon(items ...Item) Node  { return ElNS(SVGNamespace, "polygon", items...) }
 
 // Common SVG attributes.
-func ViewBox(v string) Item        { return Attr("viewBox", v) }
-func D(v string) Item              { return Attr("d", v) }
-func Fill(v string) Item           { return Attr("fill", v) }
-func Stroke(v string) Item         { return Attr("stroke", v) }
-func StrokeWidth(v string) Item    { return Attr("stroke-width", v) }
-func StrokeLinecap(v string) Item  { return Attr("stroke-linecap", v) }
-func StrokeLinejoin(v string) Item { return Attr("stroke-linejoin", v) }
-func Width(v string) Item          { return Attr("width", v) }
-func Height(v string) Item         { return Attr("height", v) }
-func Cx(v string) Item             { return Attr("cx", v) }
-func Cy(v string) Item             { return Attr("cy", v) }
-func R(v string) Item              { return Attr("r", v) }
-func X(v string) Item              { return Attr("x", v) }
-func Y(v string) Item              { return Attr("y", v) }
-func Rx(v string) Item             { return Attr("rx", v) }
-func Ry(v string) Item             { return Attr("ry", v) }
+func ViewBox(v string) Item        { return attr("viewBox", v) }
+func D(v string) Item              { return attr("d", v) }
+func Fill(v string) Item           { return attr("fill", v) }
+func Stroke(v string) Item         { return attr("stroke", v) }
+func StrokeWidth(v string) Item    { return attr("stroke-width", v) }
+func StrokeLinecap(v string) Item  { return attr("stroke-linecap", v) }
+func StrokeLinejoin(v string) Item { return attr("stroke-linejoin", v) }
+func Width(v string) Item          { return attr("width", v) }
+func Height(v string) Item         { return attr("height", v) }
+func Cx(v string) Item             { return attr("cx", v) }
+func Cy(v string) Item             { return attr("cy", v) }
+func R(v string) Item              { return attr("r", v) }
+func X(v string) Item              { return attr("x", v) }
+func Y(v string) Item              { return attr("y", v) }
+func Rx(v string) Item             { return attr("rx", v) }
+func Ry(v string) Item             { return attr("ry", v) }
