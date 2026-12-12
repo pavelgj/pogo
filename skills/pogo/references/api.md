@@ -144,7 +144,7 @@ srv.Use(func(next http.Handler) http.Handler {
 
 For the Tailwind example above, `styles/app.css` is `@import "tailwindcss"; @source "../shared";` and `ServerConfig.Stylesheets` lists `/public/styles.css`. The Play CDN alternative (no build step, prototyping only) is a `ui.Script(ui.Src("https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"))` in `ServerConfig.Document`; see `examples/tailwind`.
 
-`panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
+`panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 30 KB brotli; only use it if you don't rely on ErrorBoundary.
 
 `maxWasmGzip` fails `pogo build` when the gzipped client bundle exceeds the budget (gzip, not brotli, because pogo always produces it). The check runs before the server is linked and removes `dist/`, so a failed build never leaves a runnable `dist/server`. Pair it with `pogo check` in CI.
 

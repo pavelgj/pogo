@@ -21,7 +21,7 @@ type Config struct {
 	Compiler string `json:"compiler"`
 	// Panic selects TinyGo's panic strategy for production builds. The default
 	// ("print") keeps recover() working, which ui.ErrorBoundary relies on.
-	// "trap" aborts on any panic but saves roughly 20-25 KB brotli.
+	// "trap" aborts on any panic but saves roughly 30 KB brotli.
 	Panic string `json:"panic"`
 	// Embed compiles all build assets into the server binary (same as `pogo build --embed`).
 	Embed bool `json:"embed"`

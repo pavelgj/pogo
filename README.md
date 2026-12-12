@@ -75,7 +75,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 
 ## When to use pogo (and when not to)
 
-`pogo` is an experiment in how far a 100% Go full-stack framework can go with Go 1.27 generic methods and TinyGo. It is surprisingly competitive on bundle size (~90-120 KB brotli) and update speed, but it does not try to out-JS a mature JavaScript framework.
+`pogo` is an experiment in how far a 100% Go full-stack framework can go with Go 1.27 generic methods and TinyGo. It is surprisingly competitive on bundle size (~145-175 KB brotli with TinyGo, depending on panic mode) and update speed, but it does not try to out-JS a mature JavaScript framework.
 
 ### Good fits
 
@@ -87,7 +87,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 
 - **You rely heavily on the JS component ecosystem**: Off-the-shelf rich text editors, data grids, charting libraries, and accessible UI kits (Radix, shadcn, Monaco, etc.) live in JS/TS. Wrapping them from WASM gets tedious quickly.
 - **You are building a public, mobile-first consumer site**: Native JS frameworks still win on smallest cold-start payloads, bulk initial DOM creation (no WASM/JS bridge), and mature browser profiling/DevTools.
-- **You want stateful HMR and frontend-first DX**: `pogo dev` rebuilds in ~170 ms with standard Go, but Go changes do a full page reload rather than preserving component state like Vite Fast Refresh (only CSS edits hot-swap in place).
+- **You want stateful HMR and frontend-first DX**: `pogo dev` rebuilds and restarts in ~0.4 s with standard Go, but Go changes do a full page reload rather than preserving component state like Vite Fast Refresh (only CSS edits hot-swap in place).
 - **You only need light interactivity on top of Go SSR**: If you want 100% Go without a client-side VDOM runtime, Go + `templ` + HTMX/Datastar ships far less to the browser.
 
 ## Requirements
@@ -115,7 +115,7 @@ go install github.com/pavelgj/pogo@latest
 
 ```bash
 pogo new my-app && cd my-app
-pogo dev                                   # live reload at http://localhost:3000 (~170ms rebuilds, CSS hot-swaps)
+pogo dev                                   # live reload at http://localhost:3000 (~0.4 s rebuilds, CSS hot-swaps)
 pogo test ./...                            # pure-Go component, SSR, hydration, and mocked-RPC tests
 pogo check                                 # fail if the client bundle pulls in heavy packages
 
@@ -170,15 +170,17 @@ Either way, write class names out in full (`ui.IfItem(active, ui.Class("ring-2 r
 
 | Metric | React 19 + Vite | pogo (TinyGo 0.45) | pogo (Go 1.27) |
 |---|---:|---:|---:|
-| 3-page demo client bundle (Brotli, incl. `wasm_exec.js`) | 59.9 KB | ~110 KB | ~680 KB |
-| Warm dev 1-file rebuild | 0.66 s | 2.95 s | 0.17 s |
-| SSR 100 items | 528 us | 103 us (Go server) | 103 us |
-| Chrome: cold load to ready (localhost, br) | 7.3 ms | 9.9 ms | 14.0 ms |
-| Chrome: create 1,000 rows | 18.4 ms | 57.0 ms | 72.1 ms |
-| Chrome: update every 10th row (1,000) | 9.3 ms | 11.8 ms | 20.7 ms |
-| Chrome: swap 2 rows (1,000, keyed) | 20.9 ms | 12.9 ms | 18.0 ms |
-| Chrome: remove 1 row (from 1,000) | 17.2 ms | 17.9 ms | 17.4 ms |
-| Chrome: 100 rapid counter clicks | 17.6 ms | 14.6 ms | 15.7 ms |
+| 3-page demo client bundle (Brotli, incl. `wasm_exec.js`) | 59.9 KB | ~175 KB (`panic: "print"`)<br>~145 KB (`panic: "trap"`) | ~778 KB |
+| Warm dev 1-file rebuild (client + server rebuild and restart) | 0.66 s | 3.35 s | 0.42 s |
+| SSR 100 items | 558 us | 106 us (Go server) | 106 us |
+| Chrome: cold load to ready (localhost, br) | 7.4 ms | 10.9 ms | 14.9 ms |
+| Chrome: create 1,000 rows | 18.7 ms | 57.9 ms | 70.8 ms |
+| Chrome: update every 10th row (1,000) | 9.3 ms | 13.7 ms | 22.9 ms |
+| Chrome: swap 2 rows (1,000, keyed) | 20.3 ms | 12.6 ms | 7.5 ms |
+| Chrome: remove 1 row (from 1,000) | 17.6 ms | 18.2 ms | 15.6 ms |
+| Chrome: 100 rapid counter clicks | 16.0 ms | 16.1 ms | 16.0 ms |
+
+Chrome rows are medians of 3 passes x 5 runs. The React dev rebuild is Vite HMR, which only rebuilds the changed module; pogo rebuilds the WASM client and the server binary, then restarts the server. TinyGo prod builds default to `panic: "print"` so `ui.ErrorBoundary` can recover; `"trap"` is smaller but aborts on any panic.
 
 ## License
 
