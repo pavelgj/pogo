@@ -125,7 +125,46 @@ pogo build --compiler tinygo --analyze     # optimized prod build + per-package 
 pogo build --compiler tinygo --embed       # or: one self-contained binary (WASM, CSS, manifest compiled in)
 ```
 
-[`examples/demo`](examples/demo) is a fuller reference app (routing, loaders, RPC, app data, error views, tests). Working on pogo itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
+[`examples/demo`](examples/demo) is a fuller reference app (routing, loaders, RPC, app data, error views, tests); [`examples/tailwind`](examples/tailwind) shows Tailwind via the CDN. Working on pogo itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Styling with Tailwind
+
+Components set classes with `ui.Class(...)`, so Tailwind works as-is. Two setups:
+
+**Tailwind CLI (production).** Install the [standalone binary](https://tailwindcss.com/blog/standalone-cli) (`brew install tailwindcss`, no Node needed) and let pogo run it:
+
+```css
+/* styles/app.css */
+@import "tailwindcss";
+@source "../shared";  /* scan Go components for class names */
+```
+
+```jsonc
+// pogo.json
+{
+  "beforeBuild": ["tailwindcss -i styles/app.css -o public/styles.css --minify"],
+  "devProcesses": ["tailwindcss -i styles/app.css -o public/styles.css --watch"]
+}
+```
+
+```go
+srv := app.NewServer(app.ServerConfig{Stylesheets: []string{"/public/styles.css"}, ...})
+```
+
+`pogo dev` keeps the watcher running and reloads the page when `public/styles.css` changes; `pogo build` regenerates and content-hashes it.
+
+**Play CDN (prototyping).** No build step; add the script through `ServerConfig.Document`. It also styles classes added after hydration. Tailwind recommends it for development only, and it needs network access (vendor it into `public/` for offline or embedded tools).
+
+```go
+func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
+	return ui.Html(ui.Lang("en"),
+		ui.Head(d.Head, ui.Script(ui.Src("https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"))),
+		ui.Body(ui.Class("bg-slate-50 dark:bg-slate-950"), d.App, d.Scripts),
+	)
+}
+```
+
+Either way, write class names out in full (`ui.IfItem(active, ui.Class("ring-2 ring-sky-500"))`, not `"ring-" + color`): the CLI only finds literal strings in source.
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)
 

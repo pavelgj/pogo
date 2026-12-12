@@ -142,6 +142,8 @@ srv.Use(func(next http.Handler) http.Handler {
 
 `beforeBuild` runs shell commands (`sh -c`, `cmd /C` on Windows) in order from the project dir at the start of `pogo build`, before `public/` is hashed; any failure aborts the build. `devProcesses` are long-running commands started with `pogo dev` (output prefixed with the command name) and stopped with it, including child processes. Anything they write to watched files (`.css`, `.js`, `.html`, `.svg`, `.go`) triggers a reload.
 
+For the Tailwind example above, `styles/app.css` is `@import "tailwindcss"; @source "../shared";` and `ServerConfig.Stylesheets` lists `/public/styles.css`. The Play CDN alternative (no build step, prototyping only) is a `ui.Script(ui.Src("https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"))` in `ServerConfig.Document`; see `examples/tailwind`.
+
 `panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
 
 `maxWasmGzip` fails `pogo build` when the gzipped client bundle exceeds the budget (gzip, not brotli, because pogo always produces it). Pair it with `pogo check` in CI.

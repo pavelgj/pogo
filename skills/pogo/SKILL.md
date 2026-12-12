@@ -225,6 +225,7 @@ func TestTodosPage(t *testing.T) {
 - **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime. Don't set `"panic": "trap"` in `pogo.json` if you rely on this (trap disables `recover()` in TinyGo builds).
 - **Custom `<head>` / `<html>` / `<body>`**: Use `ServerConfig.Document` (favicons, fonts, CDN scripts, `lang`, theme classes) instead of trying to render those tags from `Layout`, which only controls the inside of `#app`. Always include `d.Head`, `d.App` and `d.Scripts`.
 - **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.
+- **Tailwind**: For production, run the Tailwind CLI from `pogo.json` (`beforeBuild` with `--minify`, `devProcesses` with `--watch`), output to `public/styles.css`, and list it in `Stylesheets`. For prototypes, add the Play CDN script via `ServerConfig.Document` (see `examples/tailwind`). Write class names as full literals in `ui.Class(...)` / `ui.IfItem(...)`; never build them by concatenation, which the CLI cannot detect.
 - **Client API docs**: `app.Client` is WASM-only, so use `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`.
 
 ## Verification Checklist

@@ -1,0 +1,7 @@
+{
+  "server": "./cmd/server",
+  "client": "./cmd/client",
+  "out": "./dist",
+  "addr": ":3000",
+  "compiler": "go"
+}
