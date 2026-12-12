@@ -186,10 +186,12 @@ func main() {
 
 Prefer `HttpOnly` session cookies for SSR apps (browsers send cookies automatically on document SSR loads, `/_pogo/data` navigations, and RPCs):
 
-- Validate cookies or `Authorization` headers in `srv.Use(...)` middleware and attach the user to `r.Context()`.
+- Validate cookies or `Authorization` headers in `srv.Use(...)` middleware and attach the user to `r.Context()`. Client-side navigations reach middleware with the target page's URL (not `/_pogo/data`), so path-based guards cover them too.
 - Set cookies/headers inside typed RPCs or loaders using `rpc.SetCookie(ctx, cookie)` / `app.SetCookie(ctx, cookie)` / `app.SetHeader(ctx, k, v)`.
 - Share the signed-in user across `Layout` and all pages without repeating it in every route's props using `app.DefineAppData[Session]("session")` + `srv.HandleAppData` + `client.RegisterAppData` + `app.UseAppData(c, spec)`. Multiple named specs compose (e.g. `"session"` and `"flags"`).
 - In uitest, `router.Navigate`/`Reload` are no-ops by default; wrap the component in `app.RouterContext.Provide(app.RouterState{Navigate: ...}, ...)` to assert on navigation after a mocked login.
+- CSRF: `srv.Handler()` rejects cross-site non-GET requests by default (`http.CrossOriginProtection`) and RPCs require `Content-Type: application/json`, so no token is needed for same-origin apps.
+- Error messages: outside `DevMode`, plain `errors.New(...)` from loaders and RPCs become a generic 500. Return `rpc.StatusError(422, "title is required")` / `app.StatusError(...)` for messages users should see.
 - For Bearer tokens or CSRF headers from WASM, register `rpc.SetHeaderProvider(func() map[string]string { ... })` once in `cmd/client/main.go` (applies to both RPCs and `/_pogo/data` navigations).
 
 ### 5. Test Components and RPC Flows in Pure Go (`shared/*_test.go`)

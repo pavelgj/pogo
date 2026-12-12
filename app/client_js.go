@@ -273,18 +273,19 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 	go func() {
 		encoded := js.Global().Call("encodeURIComponent", fullTarget).String()
 		dataURL := "/_pogo/data?path=" + encoded
-		status, raw, err := fetchText(dataURL)
-		var failed PageData
-		if err == nil && (status < 200 || status >= 300) {
-			// pogo answers failed loads with a JSON PageData carrying Status/Error and fresh
-			// AppData; anything else (proxy pages, plain text) falls back to the raw body.
-			if wire.Unmarshal(raw, &failed) != nil || failed.Status == 0 {
-				msg := strings.TrimSpace(string(raw))
-				if msg == "" {
-					msg = fmt.Sprintf("HTTP %d", status)
-				}
-				failed = PageData{Status: status, Error: msg}
-			}
+		status, raw, redirected, err := fetchText(dataURL)
+		var next, failed PageData
+		// Middleware may answer a navigation fetch with something other than PageData
+		// (a plain 403, a redirect to an HTML login page, a proxy error page). Load the
+		// URL for real then, so the user sees exactly what a full page load shows.
+		if err == nil && (redirected || !decodePageData(raw, status, &next, &failed)) {
+			c.mu.Lock()
+			c.loading = false
+			c.mu.Unlock()
+			c.fullLoad(mode, fullTarget)
+			return
+		}
+		if err == nil && failed.Status != 0 {
 			err = fmt.Errorf("%s", failed.Error)
 		}
 		if err != nil {
@@ -292,9 +293,6 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			c.mu.Lock()
 			c.loading = false
 			c.navErr = failed.Status
-			if c.navErr == 0 {
-				c.navErr = status
-			}
 			if c.navErr == 0 {
 				c.navErr = 500
 			}
@@ -318,15 +316,6 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			return
 		}
 
-		var next PageData
-		if err := wire.Unmarshal(raw, &next); err != nil {
-			consoleError("pogo: decode route data failed: " + err.Error())
-			c.mu.Lock()
-			c.loading = false
-			c.mu.Unlock()
-			return
-		}
-
 		if next.Redirect != "" {
 			c.mu.Lock()
 			c.loading = false
@@ -337,14 +326,9 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 
 		if c.matchRoute(next.Path) == nil {
 			// The server served data for a page this client can't render; let the browser
-			// load it for real. Push keeps history semantics; others replace the entry.
+			// load it for real.
 			reportMissingRoutes(next.Path)
-			loc := js.Global().Get("location")
-			if mode == navPush {
-				loc.Call("assign", fullTarget)
-			} else {
-				loc.Call("replace", fullTarget)
-			}
+			c.fullLoad(mode, fullTarget)
 			return
 		}
 
@@ -361,6 +345,27 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			c.rt.Update(c.buildTree())
 		}
 	}()
+}
+
+// decodePageData sorts a /_pogo/data response: a 2xx PageData goes to next, a pogo
+// error PageData (non-2xx with Status set) to failed. It returns false for anything
+// else.
+func decodePageData(raw []byte, status int, next, failed *PageData) bool {
+	if status >= 200 && status < 300 {
+		return wire.Unmarshal(raw, next) == nil
+	}
+	return wire.Unmarshal(raw, failed) == nil && failed.Status != 0
+}
+
+// fullLoad hands url to the browser. Push keeps history semantics; other modes
+// already sit on the right entry, so they replace it.
+func (c *Client) fullLoad(mode navMode, url string) {
+	loc := js.Global().Get("location")
+	if mode == navPush {
+		loc.Call("assign", url)
+	} else {
+		loc.Call("replace", url)
+	}
 }
 
 // updateHistory records url in the session history. Pop and reload navigations already
@@ -409,11 +414,13 @@ func applyHead(pd PageData) {
 	}
 }
 
-func fetchText(urlStr string) (int, []byte, error) {
+// fetchText GETs urlStr. redirected reports whether fetch followed a redirect.
+func fetchText(urlStr string) (status int, body []byte, redirected bool, err error) {
 	type res struct {
-		status int
-		body   []byte
-		err    error
+		status     int
+		body       []byte
+		redirected bool
+		err        error
 	}
 	ch := make(chan res, 1)
 	var onResp, onRespErr, onText, onTextErr js.Func
@@ -430,9 +437,10 @@ func fetchText(urlStr string) (int, []byte, error) {
 	onResp = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		resp := args[0]
 		status := resp.Get("status").Int()
+		redirected := resp.Get("redirected").Truthy()
 
 		onText = js.FuncOf(func(_ js.Value, tArgs []js.Value) any {
-			ch <- res{status: status, body: []byte(tArgs[0].String())}
+			ch <- res{status: status, body: []byte(tArgs[0].String()), redirected: redirected}
 			return nil
 		})
 		onTextErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {
@@ -461,7 +469,7 @@ func fetchText(urlStr string) (int, []byte, error) {
 	js.Global().Call("fetch", urlStr, opts).Call("then", onResp, onRespErr)
 	r := <-ch
 	release()
-	return r.status, r.body, r.err
+	return r.status, r.body, r.redirected, r.err
 }
 
 func consoleError(msg string) {

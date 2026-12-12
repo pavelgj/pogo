@@ -330,15 +330,15 @@ func MatchPattern(pattern, path string) (map[string]string, bool) {
 		return nil, true
 	}
 
-	patParts := splitPath(pat)
-	pathParts := splitPath(p)
+	return matchSegments(splitPath(pat), splitPath(p))
+}
+
+func matchSegments(patParts, pathParts []string) (map[string]string, bool) {
 	if len(patParts) != len(pathParts) {
 		return nil, false
 	}
-
 	var params map[string]string
-	for i := range patParts {
-		seg := patParts[i]
+	for i, seg := range patParts {
 		if strings.HasPrefix(seg, ":") {
 			if params == nil {
 				params = make(map[string]string)
@@ -351,6 +351,23 @@ func MatchPattern(pattern, path string) (map[string]string, bool) {
 		}
 	}
 	return params, true
+}
+
+// isLocalPath reports whether p is an origin-relative URL ("/x", "/x?y") that a
+// browser can't resolve to another origin: a single leading "/", no backslashes and
+// no ASCII control characters. Browsers treat "\" like "/" and silently drop tabs
+// and newlines, so "/\evil.example" and "/\t/evil.example" both mean
+// "//evil.example".
+func isLocalPath(p string) bool {
+	if p == "" || p[0] != '/' || (len(p) > 1 && p[1] == '/') {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // SplitURL splits a URL path+query (e.g. "/todos?filter=done#top") into clean path and raw query.

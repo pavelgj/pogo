@@ -10,10 +10,12 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pavelgj/pogo/rpc"
 	"github.com/pavelgj/pogo/ui"
@@ -43,9 +45,33 @@ type ServerConfig struct {
 	// extra <head> tags such as favicons, fonts or CDN scripts). Nil renders pogo's
 	// default document. See DocumentFunc.
 	Document DocumentFunc
+	// MaxBodyBytes caps RPC request bodies; larger ones get 413. 0 means 1 MiB and a
+	// negative value disables the limit.
+	MaxBodyBytes int64
+	// CrossOriginProtection guards every non-safe request (POST, PUT, ...) against
+	// cross-site forgery using the Sec-Fetch-Site/Origin headers browsers send. Nil uses
+	// http.NewCrossOriginProtection(); pass your own to add trusted origins.
+	CrossOriginProtection *http.CrossOriginProtection
+	// DisableCrossOriginProtection turns the CrossOriginProtection wrapper off, e.g. when
+	// a CSRF middleware or proxy already handles it.
+	DisableCrossOriginProtection bool
 }
 
 type paramsCtxKey struct{}
+
+type dataRequestKey struct{}
+
+// dataPath serves PageData JSON for client-side navigation (?path=/target?query).
+const dataPath = "/_pogo/data"
+
+// IsDataRequest reports whether r is a client-side navigation fetch for page data
+// rather than a full page load. Middleware sees both with the target page's URL (a
+// fetch for /_pogo/data?path=/vault arrives as /vault), so path-based checks cover
+// both; use this to answer differently, e.g. with a JSON error instead of HTML.
+func IsDataRequest(r *http.Request) bool {
+	v, _ := r.Context().Value(dataRequestKey{}).(bool)
+	return v
+}
 
 // Param returns a matched URL parameter (e.g. ":id") inside a route loader.
 func Param(r *http.Request, name string) string {
@@ -133,7 +159,6 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
-	s.mux.HandleFunc("GET /_pogo/data", s.handleRouteData)
 	if s.dist != nil {
 		s.mux.HandleFunc("GET /_pogo/", s.handleDistAsset)
 	}
@@ -180,11 +205,66 @@ func (s *Server) Mux() *http.ServeMux { return s.mux }
 // It panics if ServerConfig.Routes lists a route that has no HandleRoute.
 func (s *Server) Handler() http.Handler {
 	s.checkRouteCoverage()
-	var h http.Handler = s.mux
+	var chain http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsDataRequest(r) {
+			s.handleRouteData(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 	for i := len(s.middlewares) - 1; i >= 0; i-- {
-		h = s.middlewares[i](h)
+		chain = s.middlewares[i](chain)
+	}
+	// Data requests are rewritten to their target URL before middleware runs, so an
+	// auth check on /vault can't be skipped by fetching /_pogo/data?path=/vault.
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == dataPath {
+			dr, ok := s.dataRequest(w, r)
+			if !ok {
+				return
+			}
+			r = dr
+		}
+		chain.ServeHTTP(w, r)
+	})
+	if !s.cfg.DisableCrossOriginProtection {
+		cop := s.cfg.CrossOriginProtection
+		if cop == nil {
+			cop = http.NewCrossOriginProtection()
+		}
+		h = cop.Handler(h)
 	}
 	return h
+}
+
+// dataRequest turns a /_pogo/data?path=... request into a request for the target URL,
+// marked with IsDataRequest. It writes an error response and returns false when the
+// method or target is invalid. The target must be an origin-relative path (see
+// isLocalPath); it is parsed like net/http parses a request line, so loaders and
+// middleware see the same r.URL for a navigation fetch as for a full page load.
+func (s *Server) dataRequest(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return nil, false
+	}
+	raw := r.URL.Query().Get("path")
+	var target *url.URL
+	if isLocalPath(raw) {
+		target, _ = url.Parse(raw)
+	}
+	if target == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(PageData{Status: http.StatusBadRequest, Error: "invalid navigation path"})
+		return nil, false
+	}
+	dr := r.Clone(context.WithValue(r.Context(), dataRequestKey{}, true))
+	dr.URL.Path = target.Path
+	dr.URL.RawPath = target.RawPath
+	dr.URL.RawQuery = target.RawQuery
+	dr.RequestURI = target.RequestURI()
+	return dr, true
 }
 
 // HandleRoute registers an SSR page route and its typed server loader. load may be nil
@@ -308,51 +388,91 @@ func (s *Server) loadAppData(ctx context.Context, r *http.Request) (map[string]w
 	}, nil
 }
 
-// HandleRPC registers a typed JSON RPC endpoint on the server.
+// HandleRPC registers a typed JSON RPC endpoint on the server. Request bodies are
+// capped by ServerConfig.MaxBodyBytes, and outside DevMode untyped errors reach the
+// client as a generic 500 (use rpc.StatusError for messages meant for the client).
 func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
-	rpc.Handle(s.mux, ep, fn)
+	rpc.HandleWithOptions(s.mux, ep, fn, rpc.HandlerOptions{
+		MaxBodyBytes: s.cfg.MaxBodyBytes,
+		ExposeErrors: s.cfg.DevMode,
+	})
 }
 
 // ListenAndServe starts the HTTP server on ServerConfig.Addr.
 func (s *Server) ListenAndServe() error {
 	log.Printf("pogo server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
-	return http.ListenAndServe(s.cfg.Addr, s.Handler())
+	// No ReadTimeout/WriteTimeout: they would cut off streaming responses (SSE, long
+	// RPCs). Apps that need them can serve Handler() with their own http.Server.
+	srv := &http.Server{
+		Addr:              s.cfg.Addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	return srv.ListenAndServe()
 }
 
-func (s *Server) match(path string) (*serverRoute, map[string]string) {
+// match finds the route for an escaped, cleaned path. Segments are unescaped before
+// comparison, so "/files/a%2Fb" matches "/files/:name" with name "a/b", the same
+// way http.ServeMux treats wildcards.
+func (s *Server) match(escapedPath string) (*serverRoute, map[string]string) {
+	segs := splitPath(escapedPath)
+	for i, seg := range segs {
+		if u, err := url.PathUnescape(seg); err == nil {
+			segs[i] = u
+		}
+	}
 	for i := range s.routes {
-		if params, ok := MatchPattern(s.routes[i].pattern, path); ok {
+		if params, ok := matchSegments(splitPath(cleanPath(s.routes[i].pattern)), segs); ok {
 			return &s.routes[i], params
 		}
 	}
 	return nil, nil
 }
 
+// internalError returns the message to show the client for an unexpected (untyped)
+// error: the error itself in DevMode, otherwise a generic text, with the details
+// logged so they aren't lost.
+func (s *Server) internalError(r *http.Request, err error) string {
+	if s.cfg.DevMode {
+		return err.Error()
+	}
+	log.Printf("pogo: %s %s: %v", r.Method, r.URL.Path, err)
+	return "Internal server error"
+}
+
+// setPageCacheControl marks HTML pages carrying app data (typically per-user) as
+// private so shared caches don't serve one user's __POGO_DATA__ to another. A
+// Cache-Control set by a loader or middleware wins.
+func (s *Server) setPageCacheControl(w http.ResponseWriter) {
+	if len(s.appData) > 0 && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
+}
+
+// handleRouteData answers a navigation fetch already rewritten by dataRequest, so r
+// carries the target page's URL.
 func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
-	rawTarget := r.URL.Query().Get("path")
-	targetPath, rawQuery := SplitURL(rawTarget)
+	targetPath := cleanPath(r.URL.EscapedPath())
+	rawQuery := r.URL.RawQuery
 	route, params := s.match(targetPath)
 
-	// Clone request with target path + query so loaders read r.URL.Query() identically
-	// during both initial SSR and client-side navigation.
 	reqCtx := rpc.WithResponseWriter(context.WithValue(r.Context(), paramsCtxKey{}, params), w)
-	reqCopy := r.Clone(reqCtx)
-	reqCopy.URL.Path = targetPath
-	reqCopy.URL.RawQuery = rawQuery
+	reqCopy := r.WithContext(reqCtx)
 
-	appDataJSON, _, err := s.loadAppData(reqCopy.Context(), reqCopy)
+	appDataJSON, _, err := s.loadAppData(reqCtx, reqCopy)
 	if err != nil {
-		s.writeDataError(w, targetPath, rawQuery, nil, err)
+		s.writeDataError(w, reqCopy, targetPath, rawQuery, nil, err)
 		return
 	}
 	if route == nil {
-		s.writeDataError(w, targetPath, rawQuery, appDataJSON, NotFound())
+		s.writeDataError(w, reqCopy, targetPath, rawQuery, appDataJSON, NotFound())
 		return
 	}
 
-	rawProps, head, _, err := route.load(reqCopy.Context(), reqCopy)
+	rawProps, head, _, err := route.load(reqCtx, reqCopy)
 	if err != nil {
-		s.writeDataError(w, targetPath, rawQuery, appDataJSON, err)
+		s.writeDataError(w, reqCopy, targetPath, rawQuery, appDataJSON, err)
 		return
 	}
 
@@ -372,7 +492,7 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 
 // writeDataError answers a failed /_pogo/data load with a JSON PageData (and the error
 // status code) so the client can render its error view with fresh app data.
-func (s *Server) writeDataError(w http.ResponseWriter, path, rawQuery string, appData map[string]wire.RawMessage, err error) {
+func (s *Server) writeDataError(w http.ResponseWriter, r *http.Request, path, rawQuery string, appData map[string]wire.RawMessage, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	var redir *RedirectError
@@ -380,10 +500,13 @@ func (s *Server) writeDataError(w http.ResponseWriter, path, rawQuery string, ap
 		_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
 		return
 	}
-	status, msg := http.StatusInternalServerError, err.Error()
+	var status int
+	var msg string
 	var routeErr *RouteError
 	if errors.As(err, &routeErr) {
 		status, msg = routeErr.Status, routeErr.Error()
+	} else {
+		status, msg = http.StatusInternalServerError, s.internalError(r, err)
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(PageData{Path: path, RawQuery: rawQuery, AppData: appData, Status: status, Error: msg})
@@ -394,7 +517,9 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	targetPath := cleanPath(r.URL.Path)
+	// The escaped path keeps PageData.Path a valid URL path for history entries (a
+	// decoded "%3F" would turn into a query); match unescapes it for routing.
+	targetPath := cleanPath(r.URL.EscapedPath())
 	rawQuery := r.URL.RawQuery
 	route, params := s.match(targetPath)
 	reqCtx := rpc.WithResponseWriter(context.WithValue(r.Context(), paramsCtxKey{}, params), w)
@@ -407,7 +532,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if route == nil {
-		s.renderErrorPage(w, http.StatusNotFound, targetPath, rawQuery, "Page not found", appDataJSON, wrapAppData)
+		s.renderErrorPage(w, r, http.StatusNotFound, targetPath, rawQuery, "Page not found", appDataJSON, wrapAppData)
 		return
 	}
 
@@ -443,16 +568,17 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	dataJSON, err := json.Marshal(pageData)
 	if err != nil {
-		http.Error(w, "marshal page data: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, s.internalError(r, fmt.Errorf("marshal page data: %w", err)), http.StatusInternalServerError)
 		return
 	}
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
 	doc, err := s.renderDocument(head, ssrHTML, safeJSON, provide)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, s.internalError(r, err), http.StatusInternalServerError)
 		return
 	}
+	s.setPageCacheControl(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(doc)
 }
@@ -480,13 +606,13 @@ func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetP
 	}
 	var routeErr *RouteError
 	if errors.As(err, &routeErr) {
-		s.renderErrorPage(w, routeErr.Status, targetPath, rawQuery, routeErr.Error(), appDataJSON, wrapAppData)
+		s.renderErrorPage(w, r, routeErr.Status, targetPath, rawQuery, routeErr.Error(), appDataJSON, wrapAppData)
 		return
 	}
-	s.renderErrorPage(w, http.StatusInternalServerError, targetPath, rawQuery, err.Error(), appDataJSON, wrapAppData)
+	s.renderErrorPage(w, r, http.StatusInternalServerError, targetPath, rawQuery, s.internalError(r, err), appDataJSON, wrapAppData)
 }
 
-func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node) {
+func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status int, path, rawQuery, msg string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node) {
 	var pageNode ui.Node
 	if status == http.StatusNotFound && s.cfg.NotFoundView != nil {
 		pageNode = ui.C(s.cfg.NotFoundView, path)
@@ -523,9 +649,10 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 
 	doc, err := s.renderDocument(head, ui.RenderToString(provide(rootContent)), safeJSON, provide)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, s.internalError(r, err), http.StatusInternalServerError)
 		return
 	}
+	s.setPageCacheControl(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(doc)
@@ -534,9 +661,10 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 // hiddenPublicPath reports whether any segment of p is a dotfile or dot-directory
 // (.DS_Store, .env, .git/...). Those are 404 even if present on disk, which matters
 // in dev and for dists built before pogo build started skipping them. .well-known
-// is allowed since it exists to be served.
+// is allowed since it exists to be served. "\" also splits segments, as defense in
+// depth for file systems that treat it as a separator (Windows).
 func hiddenPublicPath(p string) bool {
-	for seg := range strings.SplitSeq(p, "/") {
+	for seg := range strings.SplitSeq(strings.ReplaceAll(p, `\`, "/"), "/") {
 		if strings.HasPrefix(seg, ".") && seg != ".well-known" {
 			return true
 		}

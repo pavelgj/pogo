@@ -97,6 +97,7 @@ func TestCustomDocument(t *testing.T) {
 
 func TestDocumentMissingPartsIsAnError(t *testing.T) {
 	srv := app.NewServer(app.ServerConfig{
+		DevMode: true, // shows the error text; prod masks it
 		Document: func(c *ui.Ctx, d app.DocumentParts) ui.Node {
 			return ui.Html(ui.Head(d.Head), ui.Body(d.App)) // forgot d.Scripts
 		},

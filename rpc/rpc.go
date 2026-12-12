@@ -68,7 +68,8 @@ func (e *HTTPError) Error() string {
 }
 
 // StatusError creates an *HTTPError from an RPC handler so the server responds
-// with status (e.g. 401, 403, 404, 422) instead of the default 400.
+// with status (e.g. 400, 401, 403, 404, 422) and msg. Any other error becomes a 500,
+// with its message hidden from the client unless HandlerOptions.ExposeErrors is set.
 func StatusError(status int, msg string) error {
 	return &HTTPError{Status: status, Message: msg}
 }

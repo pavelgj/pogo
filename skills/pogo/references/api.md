@@ -69,7 +69,7 @@ client.RegisterAppData(SessionData)
 client.RegisterAppData(FlagsData)
 ```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
-- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView, Routes, Document})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
+- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView, Routes, Document, MaxBodyBytes, CrossOriginProtection, DisableCrossOriginProtection})`, `srv.Use(mw)`, `app.IsDataRequest(r)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
 - `ServerConfig.Document func(c *ui.Ctx, d app.DocumentParts) ui.Node` customizes the HTML document: `<html>`/`<body>` attributes and extra `<head>` tags (favicon, fonts, CDN scripts, analytics). It runs server-side only (never hydrated) inside the request's app data and router providers, so `app.UseAppData` works (e.g. a theme class from the session). It must render `d.App` and `d.Scripts` (the response is a 500 otherwise); put `d.Head` (charset, viewport, title, managed meta, `Stylesheets`) in `<head>`. `d.Asset("/public/x")` returns the content-hashed URL in prod. Nil renders the default document.
 
 ```go
@@ -93,13 +93,22 @@ Document: func(c *ui.Ctx, d app.DocumentParts) ui.Node {
 NotFoundView func(c *ui.Ctx, path string) ui.Node
 ErrorView    func(c *ui.Ctx, status int, msg string) ui.Node
 
-// Standard net/http middleware:
+// Standard net/http middleware. Client-side navigations fetch /_pogo/data?path=/admin,
+// but middleware sees them as /admin (same r.URL as a full page load), so path checks
+// cover both. app.IsDataRequest(r) tells them apart.
 srv.Use(func(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin") && !isAdmin(r) {
+			http.Redirect(w, r, "/login", http.StatusFound) // navigations fall back to a full load
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 })
 ```
+
+- If middleware answers a navigation fetch with anything but pogo's JSON (a redirect, a plain 403), the client falls back to a full page load of the target URL.
+- Security defaults: `srv.Handler()` wraps everything in `http.CrossOriginProtection` (cross-site POST/PUT/DELETE get 403; set `ServerConfig.CrossOriginProtection` to add trusted origins, or `DisableCrossOriginProtection`). Outside `DevMode`, untyped loader and RPC errors reach the client as a generic "Internal server error" (details are logged); use `app.StatusError` / `rpc.StatusError` for messages meant for users. SSR pages of apps with `HandleAppData` default to `Cache-Control: private, no-cache` unless a loader or middleware sets it. `ListenAndServe` sets `ReadHeaderTimeout`/`IdleTimeout`; serve `srv.Handler()` with your own `http.Server` for other timeouts.
 
 - Static files: `/public/<file>` serves the original with `Cache-Control: no-cache`. Prod builds also emit content-hashed copies served as `immutable`; reach them through `ServerConfig.Stylesheets` (rewritten automatically) rather than hardcoding hashed names. Dotfiles and dot-directories (`.DS_Store`, `.env`, `.git/`) are never shipped by `pogo build` and are 404 in dev and prod; `.well-known/` is the exception.
 
@@ -112,6 +121,7 @@ srv.Use(func(next http.Handler) http.Handler {
 - `rpc.ResponseWriter(ctx)`, `rpc.SetCookie(ctx, cookie)`, `rpc.SetHeader(ctx, k, v)`
 - `rpc.SetHeaderProvider(func() map[string]string)` (attaches custom headers on both RPC and `/_pogo/data` calls)
 - `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
+- RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
 - `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`).
 

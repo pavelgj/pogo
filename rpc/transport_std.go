@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -108,30 +110,67 @@ func registerMethod(mux *http.ServeMux, method, path string) {
 	})
 }
 
-// Handle registers a typed RPC handler on mux for ep. Requests to ep.Path with any
-// other method get 405 with an Allow header.
+// DefaultMaxBodyBytes is the request body cap used when HandlerOptions.MaxBodyBytes is 0.
+const DefaultMaxBodyBytes int64 = 1 << 20
+
+// HandlerOptions tunes how HandleWithOptions decodes requests and reports errors.
+type HandlerOptions struct {
+	// MaxBodyBytes caps the JSON request body; larger bodies get 413. 0 means
+	// DefaultMaxBodyBytes and a negative value disables the limit.
+	MaxBodyBytes int64
+	// ExposeErrors sends untyped handler errors to the client verbatim (meant for
+	// development). Otherwise clients get a generic "Internal server error" and the
+	// error is logged. *HTTPError messages (see StatusError) are always sent as is.
+	ExposeErrors bool
+}
+
+// Handle registers a typed RPC handler on mux for ep with default HandlerOptions.
+// Requests to ep.Path with any other method get 405 with an Allow header.
 func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
+	HandleWithOptions(mux, ep, fn, HandlerOptions{})
+}
+
+// HandleWithOptions is Handle with explicit HandlerOptions.
+//
+// Requests other than GET/HEAD must be sent with Content-Type: application/json. Besides
+// matching what Endpoint.Call sends, this keeps plain HTML forms (which can only send
+// form-encoded or text/plain bodies) from triggering RPCs cross-site without a CORS
+// preflight.
+func HandleWithOptions[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error), opts HandlerOptions) {
 	pattern := ep.Path
 	if ep.Method != "" {
 		pattern = fmt.Sprintf("%s %s", ep.Method, ep.Path)
 		registerMethod(mux, ep.Method, ep.Path)
 	}
+	limit := opts.MaxBodyBytes
+	if limit == 0 {
+		limit = DefaultMaxBodyBytes
+	}
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isJSONContentType(r.Header.Get("Content-Type")) {
+			writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return
+		}
 		var req Req
 		if r.Body != nil && r.ContentLength != 0 {
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-				writeJSONError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+			body := r.Body
+			if limit > 0 {
+				body = http.MaxBytesReader(w, r.Body, limit)
+			}
+			if status, msg := decodeJSONBody(body, &req); status != 0 {
+				writeJSONError(w, status, msg)
 				return
 			}
 		}
 		resp, err := fn(WithResponseWriter(r.Context(), w), req)
 		if err != nil {
-			status := http.StatusBadRequest
-			msg := err.Error()
+			status, msg := http.StatusInternalServerError, err.Error()
 			var he *HTTPError
 			if errors.As(err, &he) && he.Status > 0 {
-				status = he.Status
-				msg = he.Error()
+				status, msg = he.Status, he.Error()
+			} else if !opts.ExposeErrors {
+				log.Printf("pogo: rpc %s %s: %v", r.Method, r.URL.Path, err)
+				msg = "Internal server error"
 			}
 			writeJSONError(w, status, msg)
 			return
@@ -139,6 +178,34 @@ func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(c
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	})
+}
+
+func isJSONContentType(v string) bool {
+	mt, _, err := mime.ParseMediaType(v)
+	return err == nil && mt == "application/json"
+}
+
+// decodeJSONBody decodes exactly one JSON value into dst. It returns a non-zero HTTP
+// status on failure: 413 for oversized bodies, 400 for malformed JSON or trailing data
+// after the value (which json.Decoder alone would silently ignore). An empty body
+// leaves dst at its zero value.
+func decodeJSONBody(body io.Reader, dst any) (int, string) {
+	dec := json.NewDecoder(body)
+	err := dec.Decode(dst)
+	if err == nil {
+		if _, err = dec.Token(); err == io.EOF {
+			return 0, ""
+		}
+		if err == nil {
+			err = errors.New("unexpected data after JSON value")
+		}
+	} else if err == io.EOF {
+		return 0, ""
+	}
+	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+		return http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d bytes", mbe.Limit)
+	}
+	return http.StatusBadRequest, "invalid JSON body: " + err.Error()
 }
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
