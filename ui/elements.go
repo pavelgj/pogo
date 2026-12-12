@@ -87,14 +87,26 @@ func Link(items ...Item) Node   { return El("link", items...) }
 func Script(items ...Item) Node { return El("script", items...) }
 
 // Attr sets an arbitrary HTML attribute. It panics if name is not a valid
-// attribute name or is an inline event handler ("onclick"; use ui.On instead).
-// Values of URL attributes (href, src, action, formaction, xlink:href) with a
-// scheme that can run script, such as "javascript:", are replaced by BlockedURL.
+// attribute name, is an inline event handler ("onclick"; use ui.On instead) or is
+// srcdoc. Values of URL attributes (href, src, data, action, formaction,
+// xlink:href) with a scheme that can run script, such as "javascript:", are
+// replaced by BlockedURL.
 func Attr(name, value string) Item {
 	checkAttrName("ui.Attr", name)
 	if isURLAttr(name) {
 		value = sanitizeURL(value)
 	}
+	return attr(name, value)
+}
+
+// UnsafeAttr sets an attribute without Attr's safety rules: inline handlers,
+// srcdoc and script URLs pass through as is. It is the attribute counterpart of
+// UnsafeHTML; only pass trusted or sanitized values. The name must still be
+// syntactically valid.
+//
+//	ui.El("iframe", ui.UnsafeAttr("srcdoc", sanitizedHTML))
+func UnsafeAttr(name, value string) Item {
+	checkAttrSyntax("ui.UnsafeAttr", name)
 	return attr(name, value)
 }
 
