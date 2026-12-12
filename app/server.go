@@ -130,6 +130,8 @@ type Server struct {
 	routes      []serverRoute
 	appData     []serverAppData
 	manifest    Manifest
+	// rpcPaths are the HandleRPC paths, so a panic there is answered in the RPC error format.
+	rpcPaths map[string]bool
 	// dist holds production build assets; nil in dev mode or when none were found.
 	dist fs.FS
 }
@@ -155,7 +157,8 @@ func NewServer(cfg ServerConfig) *Server {
 			WasmPath:     "/_pogo/app.wasm",
 			WasmExecPath: "/_pogo/wasm_exec.js",
 		},
-		dist: resolveDist(cfg),
+		dist:     resolveDist(cfg),
+		rpcPaths: map[string]bool{},
 	}
 
 	if s.dist != nil {
@@ -219,6 +222,25 @@ func (d rootDirFS) Open(name string) (fs.File, error) {
 	return f, err
 }
 
+// Lstat and ReadLink make rootDirFS an fs.ReadLinkFS, so publicFS can spot symlinks.
+func (d rootDirFS) Lstat(name string) (fs.FileInfo, error) {
+	root, err := os.OpenRoot(string(d))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Lstat(name)
+}
+
+func (d rootDirFS) ReadLink(name string) (string, error) {
+	root, err := os.OpenRoot(string(d))
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	return root.Readlink(name)
+}
+
 // Use appends HTTP middleware around the server handler (applied in registration order).
 func (s *Server) Use(mw func(http.Handler) http.Handler) {
 	if mw != nil {
@@ -277,7 +299,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 // recoverPanic turns a panic anywhere in the handler chain (loaders, views,
-// middleware, RPCs) into a logged 500 instead of a dropped connection. If the
+// middleware, RPCs) into a logged 500 instead of a dropped connection. Navigation
+// fetches and RPCs get the JSON error their clients decode, so a panicking loader
+// renders the app's ErrorView (plain text would make the client fall back to a full
+// load that panics again) and a DevMode RPC panic reaches the caller's error. If the
 // response has already started there is nothing useful to send, so it just logs.
 func (s *Server) recoverPanic(sw *statusWriter, r *http.Request) {
 	v := recover()
@@ -288,14 +313,30 @@ func (s *Server) recoverPanic(sw *statusWriter, r *http.Request) {
 		panic(v)
 	}
 	log.Printf("pogo: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, v, debug.Stack())
-	if !sw.wroteHeader {
-		h := sw.Header()
-		for _, k := range []string{"Content-Length", "Content-Encoding", "Cache-Control", "Location", "Set-Cookie"} {
-			h.Del(k)
-		}
-		h.Set("Cache-Control", "no-store")
-		http.Error(sw, s.internalError(r, fmt.Errorf("panic: %v", v)), http.StatusInternalServerError)
+	if sw.wroteHeader {
+		return
 	}
+	h := sw.Header()
+	for _, k := range []string{"Content-Length", "Content-Encoding", "Content-Type", "Cache-Control", "Location", "Set-Cookie"} {
+		h.Del(k)
+	}
+	h.Set("Cache-Control", "no-store")
+	msg := s.internalError(r, fmt.Errorf("panic: %v", v))
+	var body any
+	switch {
+	case r.URL.Path == dataPath:
+		body = PageData{Status: http.StatusInternalServerError, Error: msg}
+	case s.rpcPaths[r.URL.Path]:
+		body = struct {
+			Error string `json:"error"`
+		}{msg} // rpc's error body
+	default:
+		http.Error(sw, msg, http.StatusInternalServerError)
+		return
+	}
+	h.Set("Content-Type", "application/json")
+	sw.WriteHeader(http.StatusInternalServerError)
+	_ = json.NewEncoder(sw).Encode(body)
 }
 
 // statusWriter records whether the response has started, for recoverPanic. It
@@ -522,6 +563,7 @@ func (s *Server) loadAppData(ctx context.Context, r *http.Request) (map[string]w
 // capped by ServerConfig.MaxBodyBytes, and outside DevMode untyped errors reach the
 // client as a generic 500 (use rpc.StatusError for messages meant for the client).
 func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error)) {
+	s.rpcPaths[ep.Path] = true
 	rpc.HandleWithOptions(s.mux, ep, fn, rpc.HandlerOptions{
 		MaxBodyBytes: s.cfg.MaxBodyBytes,
 		ExposeErrors: s.cfg.DevMode,
@@ -839,19 +881,51 @@ func hiddenPublicPath(p string) bool {
 	return false
 }
 
+// publicFS is what /public/ serves: regular files reached without symlinks.
+// Directories are not found rather than listed (http.FileServer would otherwise
+// print their contents, dotfile names included), and symlinks are not found because
+// pogo build drops them, so dev serves what prod will. That also stops an
+// in-directory link like public/alias.txt -> .env, which os.Root alone allows.
+// Each component is Lstat'ed, a few extra syscalls per asset request.
+type publicFS struct{ fsys fs.FS }
+
+func (p publicFS) Open(name string) (fs.File, error) {
+	notFound := &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	if !fs.ValidPath(name) {
+		return nil, notFound
+	}
+	for i := range len(name) + 1 {
+		if i < len(name) && name[i] != '/' {
+			continue
+		}
+		if info, err := fs.Lstat(p.fsys, name[:i]); err != nil || info.Mode()&fs.ModeSymlink != 0 {
+			return nil, notFound
+		}
+	}
+	f, err := p.fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, notFound
+	}
+	return f, nil
+}
+
 // publicHandler serves /public/*. Production builds ship each file twice: the
 // content-hashed copy (from manifest.AssetMap, cached forever) and the original
 // name (for URLs hardcoded in components or CSS, revalidated on each use).
 func (s *Server) publicHandler() http.Handler {
-	var root http.FileSystem = http.FS(rootDirFS(s.cfg.PublicDir))
+	var root fs.FS = rootDirFS(s.cfg.PublicDir)
 	if s.dist != nil {
 		if info, err := fs.Stat(s.dist, "public"); err == nil && info.IsDir() {
 			if sub, err := fs.Sub(s.dist, "public"); err == nil {
-				root = http.FS(sub)
+				root = sub
 			}
 		}
 	}
-	files := http.StripPrefix("/public/", http.FileServer(root))
+	files := http.StripPrefix("/public/", http.FileServer(http.FS(publicFS{root})))
 	hashed := make(map[string]bool, len(s.manifest.AssetMap))
 	for _, h := range s.manifest.AssetMap {
 		hashed[h] = true

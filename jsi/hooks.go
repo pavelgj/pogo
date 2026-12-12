@@ -69,7 +69,7 @@ func UseScript(c *ui.Ctx, src string, opts ...ScriptOptions) (loaded bool, err e
 	live := available && urlErr == nil && domAvailable()
 	initial := scriptState{src: src}
 	if live {
-		initial = scripts.peek(src)
+		initial = scripts.peek(src, opt)
 	}
 	st, set := c.UseState(initial)
 	c.UseEffect(func() func() {
@@ -88,7 +88,9 @@ func UseScript(c *ui.Ctx, src string, opts ...ScriptOptions) (loaded bool, err e
 }
 
 // ScriptOptions are extra attributes for the <script> tag UseScript adds. Components
-// share one tag per src, so the first caller's options win.
+// share one tag per src, so the first caller's options shape the tag. A later caller
+// that asks for an Integrity the shared tag wasn't loaded with gets an error instead
+// of an unverified script; callers without Integrity accept whatever tag exists.
 type ScriptOptions struct {
 	// Integrity is a Subresource Integrity hash ("sha384-..."). The browser refuses to
 	// run a script that doesn't match, and UseScript reports a load error.
@@ -106,8 +108,20 @@ type scriptState struct {
 }
 
 type scriptEntry struct {
-	state   scriptState
-	waiters map[int]func(scriptState)
+	state     scriptState
+	integrity string // what the shared tag was created with
+	waiters   map[int]func(scriptState)
+}
+
+// integrityErr reports a caller whose Integrity the shared tag can't vouch for.
+func (e *scriptEntry) integrityErr(src string, opt ScriptOptions) error {
+	if opt.Integrity == "" || opt.Integrity == e.integrity {
+		return nil
+	}
+	if e.integrity == "" {
+		return fmt.Errorf("jsi: script %q was already added without integrity, so %q can't be verified; pass the same ScriptOptions everywhere it's used", src, opt.Integrity)
+	}
+	return fmt.Errorf("jsi: script %q was already added with integrity %q, not %q", src, e.integrity, opt.Integrity)
 }
 
 // scriptRegistry dedupes UseScript tags by src for the lifetime of the page.
@@ -119,10 +133,13 @@ type scriptRegistry struct {
 
 var scripts = &scriptRegistry{entries: map[string]*scriptEntry{}}
 
-func (r *scriptRegistry) peek(src string) scriptState {
+func (r *scriptRegistry) peek(src string, opt ScriptOptions) scriptState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e := r.entries[src]; e != nil {
+		if err := e.integrityErr(src, opt); err != nil {
+			return scriptState{src: src, err: err}
+		}
 		return e.state
 	}
 	return scriptState{src: src}
@@ -134,11 +151,16 @@ func (r *scriptRegistry) load(src string, opt ScriptOptions, notify func(scriptS
 	r.mu.Lock()
 	e := r.entries[src]
 	if e == nil {
-		e = &scriptEntry{state: scriptState{src: src}, waiters: map[int]func(scriptState){}}
+		e = &scriptEntry{state: scriptState{src: src}, integrity: opt.Integrity, waiters: map[int]func(scriptState){}}
 		r.entries[src] = e
 		r.mu.Unlock()
 		r.inject(src, opt, e)
 		r.mu.Lock()
+	}
+	if err := e.integrityErr(src, opt); err != nil {
+		r.mu.Unlock()
+		notify(scriptState{src: src, err: err})
+		return nil
 	}
 	if e.state.loaded || e.state.err != nil {
 		st := e.state

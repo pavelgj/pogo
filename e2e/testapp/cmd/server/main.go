@@ -85,6 +85,11 @@ func main() {
 		return shared.ItemProps{ID: id}, nil
 	})
 	srv.HandleRoute(shared.BoomRoute, func(ctx context.Context, r *http.Request) (struct{}, error) {
+		if r.URL.Query().Get("mode") == "panic" {
+			// The server recovers panics into a masked 500, and client navigation
+			// still renders the ErrorView in place.
+			panic("loader bug: password=hunter2")
+		}
 		// Untyped errors are masked in prod, so the password never reaches the browser.
 		return struct{}{}, errors.New("db password=hunter2")
 	})

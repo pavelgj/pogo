@@ -86,7 +86,7 @@ func TestSecurityHTTP(t *testing.T) {
 	})
 
 	t.Run("loader errors are masked", func(t *testing.T) {
-		for _, path := range []string{"/boom", "/_pogo/data?path=/boom"} {
+		for _, path := range []string{"/boom", "/_pogo/data?path=/boom", "/boom?mode=panic", "/_pogo/data?path=" + url.QueryEscape("/boom?mode=panic")} {
 			r := app.Get(t, path)
 			if r.StatusCode != http.StatusInternalServerError || strings.Contains(r.Body, "hunter2") {
 				t.Errorf("GET %s: %d, leaked=%t", path, r.StatusCode, strings.Contains(r.Body, "hunter2"))
@@ -106,6 +106,14 @@ func TestSecurityHTTP(t *testing.T) {
 		for name, r := range map[string]harness.Response{"page": page, "rpc": echo, "asset": app.Get(t, "/public/styles.css")} {
 			if got := r.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 				t.Errorf("%s X-Content-Type-Options %q", name, got)
+			}
+		}
+	})
+
+	t.Run("public directories are not listed", func(t *testing.T) {
+		for _, path := range []string{"/public/", "/public/icons/", "/public/vendor"} {
+			if r := app.Get(t, path); r.StatusCode != http.StatusNotFound || strings.Contains(r.Body, "badge.svg") || strings.Contains(r.Body, "sparkline.js") {
+				t.Errorf("GET %s: %d %.200s", path, r.StatusCode, r.Body)
 			}
 		}
 	})

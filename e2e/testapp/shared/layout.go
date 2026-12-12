@@ -31,6 +31,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 				nav("nav-boundary", "/boundary", "Boundary"),
 				nav("nav-item", "/items/a%20b", "Item"),
 				nav("nav-boom", "/boom", "Boom"),
+				nav("nav-panic", "/boom?mode=panic", "Panic"),
 				nav("nav-missing", "/missing-page", "Missing"),
 				nav("nav-account", "/account", "Account"),
 				nav("nav-lab", "/lab", "Lab"),

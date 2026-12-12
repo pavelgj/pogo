@@ -104,6 +104,20 @@ func TestPanicsBecome500(t *testing.T) {
 			if resp.StatusCode != http.StatusInternalServerError || strings.Contains(body, "hunter2") != dev {
 				t.Errorf("dev=%v %s: %d body=%q", dev, name, resp.StatusCode, body)
 			}
+			// Navigation fetches and RPCs answer in the JSON their clients decode.
+			var decoded struct {
+				Status int    `json:"status"`
+				Error  string `json:"error"`
+			}
+			switch name {
+			case "data", "rpc":
+				if err := json.Unmarshal([]byte(body), &decoded); err != nil || decoded.Error == "" || resp.Header.Get("Content-Type") != "application/json" {
+					t.Errorf("dev=%v %s: want a JSON error, got %q (%s)", dev, name, body, resp.Header.Get("Content-Type"))
+				}
+				if name == "data" && decoded.Status != http.StatusInternalServerError {
+					t.Errorf("dev=%v data: PageData.Status=%d", dev, decoded.Status)
+				}
+			}
 		}
 	}
 }
@@ -223,13 +237,21 @@ func TestPublicSymlinksStayInside(t *testing.T) {
 	must(os.Symlink(filepath.Join(secret, "key.txt"), filepath.Join(pub, "key.txt")))
 	must(os.Symlink(secret, filepath.Join(pub, "dir")))
 	must(os.Symlink("ok.txt", filepath.Join(pub, "alias.txt")))
+	must(os.WriteFile(filepath.Join(pub, ".env"), []byte("hunter2"), 0o644))
+	must(os.Symlink(".env", filepath.Join(pub, "env.txt")))
+	must(os.MkdirAll(filepath.Join(pub, "real"), 0o755))
+	must(os.WriteFile(filepath.Join(pub, "real", "x.txt"), []byte("x"), 0o644))
+	must(os.Symlink("real", filepath.Join(pub, "linked")))
 
 	h := newSecurityServer(app.ServerConfig{PublicDir: pub}).Handler()
 	for path, want := range map[string]int{
-		"/public/ok.txt":      http.StatusOK,
-		"/public/alias.txt":   http.StatusOK, // links within public/ are fine
-		"/public/key.txt":     http.StatusNotFound,
-		"/public/dir/key.txt": http.StatusNotFound,
+		"/public/ok.txt":       http.StatusOK,
+		"/public/real/x.txt":   http.StatusOK,
+		"/public/key.txt":      http.StatusNotFound,
+		"/public/dir/key.txt":  http.StatusNotFound,
+		"/public/env.txt":      http.StatusNotFound, // in-directory link to a dotfile
+		"/public/alias.txt":    http.StatusNotFound, // pogo build drops links, so dev does too
+		"/public/linked/x.txt": http.StatusNotFound, // a linked directory along the way
 	} {
 		resp, body := serve(h, httptest.NewRequest(http.MethodGet, path, nil))
 		if resp.StatusCode != want || strings.Contains(body, "hunter2") {

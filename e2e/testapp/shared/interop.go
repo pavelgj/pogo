@@ -39,6 +39,7 @@ func InteropPage(c *ui.Ctx, _ struct{}) ui.Node {
 		})
 		setResult(fmt.Sprint(err))
 	}
+	pinCheck, setPinCheck := c.UseState(false)
 
 	return ui.Section(ui.Class("stack"),
 		ui.H1(ui.Text("Interop")),
@@ -53,7 +54,23 @@ func InteropPage(c *ui.Ctx, _ struct{}) ui.Node {
 		ui.Button(ui.Data("testid", "format"), ui.OnClick(format), ui.Text("Format")),
 		ui.Button(ui.Data("testid", "misuse"), ui.OnClick(misuse), ui.Text("Misuse")),
 		ui.P(ui.Data("testid", "module-result"), ui.Text(result)),
+		ui.Button(ui.Data("testid", "pin-check"), ui.OnClick(func() { setPinCheck(true) }), ui.Text("Pinned load")),
+		ui.If(pinCheck, ui.C(PinnedScriptCheck, struct{}{})),
 	)
+}
+
+// PinnedScriptCheck asks for sparkline.js with an SRI hash after Sparkline already
+// loaded it without one. UseScript shares one tag per src, so instead of claiming the
+// script is verified it returns an error.
+func PinnedScriptCheck(c *ui.Ctx, _ struct{}) ui.Node {
+	ready, err := jsi.UseScript(c, "/public/vendor/sparkline.js", jsi.ScriptOptions{
+		Integrity: "sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC",
+	})
+	status := fmt.Sprintf("ready=%t", ready)
+	if err != nil {
+		status = err.Error()
+	}
+	return ui.P(ui.Data("testid", "pinned-result"), ui.Text(status))
 }
 
 type SparklineProps struct {

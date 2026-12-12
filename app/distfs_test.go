@@ -74,4 +74,7 @@ func TestServerServesDistFS(t *testing.T) {
 	if code := get("/_pogo/missing.js").Code; code != http.StatusNotFound {
 		t.Errorf("missing asset code = %d", code)
 	}
+	if rec := get("/public/"); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "site.css") {
+		t.Errorf("embedded public dir listed: code=%d", rec.Code)
+	}
 }

@@ -175,6 +175,15 @@ func testNavigation(t *testing.T, app *harness.App) {
 	p.Click(tid("nav-missing"))
 	p.WaitTextContains(tid("not-found"), "No page at /missing-page")
 
+	// A panicking loader is answered with JSON PageData, so the error view renders in
+	// place (window.__spa survives) instead of a full reload into a raw 500.
+	p.Click(tid("nav-panic"))
+	p.WaitPath("/boom?mode=panic")
+	p.WaitText(tid("error-message"), "Internal server error")
+	p.MustEval(`window.__spa === true`)
+	p.Back()
+	p.WaitPath("/missing-page")
+
 	p.Back()
 	p.WaitPath("/boom")
 	p.WaitText(tid("error-message"), "Internal server error")

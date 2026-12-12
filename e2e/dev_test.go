@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -126,6 +127,23 @@ func TestDev(t *testing.T) {
 	})
 
 	t.Run("public stays inside public on disk", func(t *testing.T) {
+		// Dotfiles, links to them, and directory listings are all 404, matching what
+		// pogo build would ship.
+		writeFile(t, filepath.Join(dir, "public/.env"), "TOKEN=hunter2\n")
+		if err := os.Symlink(".env", filepath.Join(dir, "public/env.txt")); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/public/.env", "/public/env.txt", "/public/", "/public/vendor/"} {
+			resp, err := http.Get(dev.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound || strings.Contains(string(body), "hunter2") || strings.Contains(string(body), ".env") {
+				t.Errorf("GET %s: %d %.120s", path, resp.StatusCode, body)
+			}
+		}
 		for _, path := range []string{"/public/../pogo.json", "/public/%2e%2e/pogo.json", "/public/..%2fpogo.json"} {
 			// Opaque on an absolute URL sends the path verbatim (no dot-segment cleanup).
 			req, _ := http.NewRequest(http.MethodGet, dev.URL, nil)

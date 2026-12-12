@@ -41,6 +41,12 @@ func TestInterop(t *testing.T) {
 		p.Click(tid("misuse"))
 		p.WaitTextContains(tid("module-result"), "TypeError")
 
+		// A caller pinning SRI on a script already loaded without it gets an error,
+		// not loaded=true.
+		p.Click(tid("pin-check"))
+		p.WaitTextContains(tid("pinned-result"), "already added without integrity")
+		p.MustEval(`document.querySelectorAll('script[src*="sparkline"]').length === 1`)
+
 		// Unmounting the page destroys the instance; coming back recreates it without
 		// loading the script again.
 		p.Click(tid("nav-about"))

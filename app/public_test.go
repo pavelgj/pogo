@@ -38,6 +38,10 @@ func TestPublicHidesDotfiles(t *testing.T) {
 		"/public/.DS_Store":                http.StatusNotFound,
 		"/public/.git/config":              http.StatusNotFound,
 		"/public/icons/.hidden.svg":        http.StatusNotFound,
+		// Directories are never listed.
+		"/public/":       http.StatusNotFound,
+		"/public/icons/": http.StatusNotFound,
+		"/public/icons":  http.StatusNotFound,
 	} {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

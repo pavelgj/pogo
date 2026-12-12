@@ -36,7 +36,7 @@ optional locally; tests that need them are skipped or narrowed with a log line.
 | `testapp/` | Fixture app exercising most framework features in one place |
 | `app_test.go` | Prod build: assets and caching, document, state, forms, error boundaries, navigation, wire |
 | `auth_test.go` | Cookie session via middleware, loader redirects, app data, client headers |
-| `jsi_test.go` | JS interop: a wrapped global library, ES modules, panics on misuse, Chart.js from a CDN |
+| `jsi_test.go` | JS interop: a wrapped global library, ES modules, JS exceptions as errors, SRI on shared script tags, Chart.js from a CDN |
 | `examples_test.go` | Smoke tests for `examples/demo`, `examples/chartjs` and `examples/tailwind` |
 | `cli_test.go` | `pogo new`, `check`, `build` failures, embed, public filtering, CLI hardening |
 | `dev_test.go` | `pogo dev`: CSS hot swap that keeps WASM state, reloads, build error page, devProcesses |

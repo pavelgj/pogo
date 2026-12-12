@@ -207,7 +207,7 @@ go func() {
 }()
 ```
 
-Pin CDN scripts with Subresource Integrity so a compromised CDN can't swap the code. `UseScript` sets `crossorigin="anonymous"` when an integrity hash is given:
+Pin CDN scripts with Subresource Integrity so a compromised CDN can't swap the code. `UseScript` sets `crossorigin="anonymous"` when an integrity hash is given. Scripts are shared by URL, so if one caller pins a hash and the script was already added with a different (or no) hash, that caller gets an error instead of an unverified script:
 
 ```go
 ready, err := jsi.UseScript(c, "https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js",
