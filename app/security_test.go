@@ -199,7 +199,7 @@ func TestUntypedErrorsAreMaskedInProd(t *testing.T) {
 	}
 }
 
-func TestAppDataPagesArePrivate(t *testing.T) {
+func TestPagesArePrivateByDefault(t *testing.T) {
 	user := app.DefineAppData[string]("user")
 	srv := newSecurityServer(app.ServerConfig{})
 	srv.HandleAppData(user, func(context.Context, *http.Request) (string, error) { return "ada", nil })
@@ -210,9 +210,11 @@ func TestAppDataPagesArePrivate(t *testing.T) {
 			t.Errorf("GET %s Cache-Control = %q", path, got)
 		}
 	}
+	// Pages without app data can still read cookies in their loaders, so they get
+	// the same default.
 	resp, _ := serve(newSecurityServer(app.ServerConfig{}).Handler(), httptest.NewRequest(http.MethodGet, "/", nil))
-	if got := resp.Header.Get("Cache-Control"); got != "" {
-		t.Errorf("page without app data Cache-Control = %q, want unset", got)
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Errorf("page without app data Cache-Control = %q", got)
 	}
 }
 

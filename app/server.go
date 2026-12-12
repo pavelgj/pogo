@@ -3,17 +3,22 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,17 +183,40 @@ func resolveDist(cfg ServerConfig) fs.FS {
 	case cfg.DistFS != nil:
 		return cfg.DistFS
 	case cfg.DistDir != "":
-		return os.DirFS(cfg.DistDir)
+		return rootDirFS(cfg.DistDir)
 	case embeddedDist != nil:
 		return embeddedDist
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
 		if _, err := os.Stat(filepath.Join(exeDir, "manifest.json")); err == nil {
-			return os.DirFS(exeDir)
+			return rootDirFS(exeDir)
 		}
 	}
 	return nil
+}
+
+// rootDirFS serves a directory through os.Root, so a symlink inside it (say
+// public/secrets pointing at /etc) can't reach files outside it, unlike http.Dir
+// and os.DirFS. The root is opened per call: the directory may not exist yet when
+// the server starts (dev), and one extra open is cheap next to serving a file.
+type rootDirFS string
+
+func (d rootDirFS) Open(name string) (fs.File, error) {
+	root, err := os.OpenRoot(string(d))
+	if err != nil {
+		return nil, err
+	}
+	// Files opened from a Root stay valid after it's closed.
+	defer root.Close()
+	f, err := root.FS().Open(name)
+	if err != nil && !errors.Is(err, fs.ErrPermission) {
+		// A link escaping the root fails with an unexported os error, which
+		// http.FileServer would turn into a 500. Report it (and other open
+		// failures) as missing, like any file outside the directory.
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return f, err
 }
 
 // Use appends HTTP middleware around the server handler (applied in registration order).
@@ -234,7 +262,109 @@ func (s *Server) Handler() http.Handler {
 		}
 		h = cop.Handler(h)
 	}
-	return h
+	inner := h
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sw := &statusWriter{ResponseWriter: w}
+		defer s.recoverPanic(sw, r)
+		if s.cfg.DevMode && !devHostAllowed(r) {
+			http.Error(sw, "pogo: unexpected Host header "+strconv.Quote(r.Host)+"; a DevMode server on a loopback address only answers to localhost", http.StatusForbidden)
+			return
+		}
+		// Set before anything else runs so handlers can still override it.
+		sw.Header().Set("X-Content-Type-Options", "nosniff")
+		inner.ServeHTTP(sw, r)
+	})
+}
+
+// recoverPanic turns a panic anywhere in the handler chain (loaders, views,
+// middleware, RPCs) into a logged 500 instead of a dropped connection. If the
+// response has already started there is nothing useful to send, so it just logs.
+func (s *Server) recoverPanic(sw *statusWriter, r *http.Request) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	if v == http.ErrAbortHandler {
+		panic(v)
+	}
+	log.Printf("pogo: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, v, debug.Stack())
+	if !sw.wroteHeader {
+		h := sw.Header()
+		for _, k := range []string{"Content-Length", "Content-Encoding", "Cache-Control", "Location", "Set-Cookie"} {
+			h.Del(k)
+		}
+		h.Set("Cache-Control", "no-store")
+		http.Error(sw, s.internalError(r, fmt.Errorf("panic: %v", v)), http.StatusInternalServerError)
+	}
+}
+
+// statusWriter records whether the response has started, for recoverPanic. It
+// forwards Flush/Hijack (and Unwrap for http.ResponseController) so streaming and
+// websocket handlers keep working behind it.
+type statusWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	// 1xx responses (e.g. 103 Early Hints) don't start the final response.
+	if code >= 200 {
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
+	w.wroteHeader = true
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	return io.Copy(writerOnly{w.ResponseWriter}, src)
+}
+
+func (w *statusWriter) Flush() {
+	w.wroteHeader = true
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.wroteHeader = true
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// writerOnly hides ReadFrom so io.Copy doesn't recurse into statusWriter.ReadFrom.
+type writerOnly struct{ io.Writer }
+
+// devHostAllowed mirrors the `pogo dev` proxy's DNS rebinding guard for a DevMode
+// server reached directly: on a loopback listener the Host header must be a
+// loopback name too. Other binds are reached by LAN names and IPs we can't
+// enumerate, so they're left alone.
+func devHostAllowed(r *http.Request) bool {
+	la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok {
+		return true
+	}
+	tcp, ok := la.(*net.TCPAddr)
+	if !ok || !tcp.IP.IsLoopback() {
+		return true
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // dataRequest turns a /_pogo/data?path=... request into a request for the target URL,
@@ -416,12 +546,8 @@ func (s *Server) ListenAndServe() error {
 // comparison, so "/files/a%2Fb" matches "/files/:name" with name "a/b", the same
 // way http.ServeMux treats wildcards.
 func (s *Server) match(escapedPath string) (*serverRoute, map[string]string) {
-	segs := splitPath(escapedPath)
-	for i, seg := range segs {
-		if u, err := url.PathUnescape(seg); err == nil {
-			segs[i] = u
-		}
-	}
+	// Same decoding as the client's MatchPattern, so SSR and hydration agree.
+	segs := unescapeSegments(splitPath(escapedPath))
 	for i := range s.routes {
 		if params, ok := matchSegments(splitPath(cleanPath(s.routes[i].pattern)), segs); ok {
 			return &s.routes[i], params
@@ -450,11 +576,29 @@ func (s *Server) internalError(r *http.Request, err error) string {
 	return "Internal server error"
 }
 
-// setPageCacheControl marks HTML pages carrying app data (typically per-user) as
-// private so shared caches don't serve one user's __POGO_DATA__ to another. A
-// Cache-Control set by a loader or middleware wins.
+// canonicalPagePath returns the redirect target for a page path with trailing
+// slashes ("/vault/" to "/vault"), or ok=false if the path is already canonical.
+// Pages answer only their canonical path, so middleware matching r.URL.Path
+// exactly can't be skipped by adding a slash. Leading slashes are collapsed too,
+// so the target never turns into a protocol-relative "//host" URL.
+func canonicalPagePath(escapedPath, rawQuery string) (target string, ok bool) {
+	if len(escapedPath) <= 1 || !strings.HasSuffix(escapedPath, "/") {
+		return "", false
+	}
+	target = "/" + strings.Trim(escapedPath, "/")
+	if rawQuery != "" {
+		target += "?" + rawQuery
+	}
+	return target, true
+}
+
+// setPageCacheControl defaults HTML pages to "private, no-cache": SSR output is
+// often per-user (app data, cookies read by loaders), and a shared cache serving
+// one user's __POGO_DATA__ to another is worse than a missed cache hit. Public
+// pages opt into CDN caching with app.SetHeader in their loader (or middleware);
+// a Cache-Control set there wins.
 func (s *Server) setPageCacheControl(w http.ResponseWriter) {
-	if len(s.appData) > 0 && w.Header().Get("Cache-Control") == "" {
+	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "private, no-cache")
 	}
 }
@@ -462,6 +606,12 @@ func (s *Server) setPageCacheControl(w http.ResponseWriter) {
 // handleRouteData answers a navigation fetch already rewritten by dataRequest, so r
 // carries the target page's URL.
 func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
+	if target, ok := canonicalPagePath(r.URL.EscapedPath(), r.URL.RawQuery); ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(PageData{Redirect: target})
+		return
+	}
 	targetPath := cleanPath(r.URL.EscapedPath())
 	rawQuery := r.URL.RawQuery
 	route, params := s.match(targetPath)
@@ -526,6 +676,10 @@ func (s *Server) writeDataError(w http.ResponseWriter, r *http.Request, path, ra
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
+		return
+	}
+	if target, ok := canonicalPagePath(r.URL.EscapedPath(), r.URL.RawQuery); ok {
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 	// The escaped path keeps PageData.Path a valid URL path for history entries (a
@@ -689,7 +843,7 @@ func hiddenPublicPath(p string) bool {
 // content-hashed copy (from manifest.AssetMap, cached forever) and the original
 // name (for URLs hardcoded in components or CSS, revalidated on each use).
 func (s *Server) publicHandler() http.Handler {
-	var root http.FileSystem = http.Dir(s.cfg.PublicDir)
+	var root http.FileSystem = http.FS(rootDirFS(s.cfg.PublicDir))
 	if s.dist != nil {
 		if info, err := fs.Stat(s.dist, "public"); err == nil && info.IsDir() {
 			if sub, err := fs.Sub(s.dist, "public"); err == nil {

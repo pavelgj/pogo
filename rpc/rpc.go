@@ -46,12 +46,25 @@ type Endpoint[Req, Resp any] struct {
 	Path   string
 }
 
-// Define declares a typed RPC endpoint.
+// Define declares a typed RPC endpoint. method must be GET, POST, PUT, PATCH or
+// DELETE; it panics otherwise, since a method-less endpoint would accept GET and
+// GET requests skip the JSON Content-Type check and cross-origin protection.
+// GET endpoints must therefore be free of side effects: a cross-site page can
+// trigger them with a plain link or <img>.
 func Define[Req, Resp any](method, path string) Endpoint[Req, Resp] {
+	checkMethod(method, path)
 	return Endpoint[Req, Resp]{
 		Method: method,
 		Path:   path,
 	}
+}
+
+func checkMethod(method, path string) {
+	switch method {
+	case "GET", "POST", "PUT", "PATCH", "DELETE":
+		return
+	}
+	panic(fmt.Sprintf("pogo: rpc endpoint (%q, %q): method must be one of GET, POST, PUT, PATCH, DELETE", method, path))
 }
 
 // HTTPError represents an RPC failure carrying an explicit HTTP status code.

@@ -18,10 +18,36 @@ func TestIsLocalPath(t *testing.T) {
 		"/\n/evil.example":    false,
 		"https://e.example/":  false,
 		"javascript:alert(1)": false,
+		`/search?q=C:\Users`:  true,
+		`/a#x\y`:              true,
+		"/a?q=\t":             false,
 	} {
 		if got := isLocalPath(p); got != want {
 			t.Errorf("isLocalPath(%q) = %v, want %v", p, got, want)
 		}
+	}
+}
+
+func TestCanonicalPagePath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/":                "",
+		"/vault":           "",
+		"/vault/":          "/vault",
+		"/vault///":        "/vault",
+		"/a/b/":            "/a/b",
+		"///":              "/",
+		"//evil.example/":  "/evil.example",
+		"/files/a%2F/":     "/files/a%2F",
+		"/q/?x=1":          "", // query is passed separately
+		"/x%2F..%2Fadmin/": "/x%2F..%2Fadmin",
+	} {
+		got, ok := canonicalPagePath(in, "")
+		if got != want || ok != (want != "") {
+			t.Errorf("canonicalPagePath(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	if got, _ := canonicalPagePath("/vault/", "next=%2F"); got != "/vault?next=%2F" {
+		t.Errorf("query not kept: %q", got)
 	}
 }
 

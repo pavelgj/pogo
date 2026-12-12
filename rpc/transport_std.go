@@ -137,16 +137,18 @@ func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(c
 // form-encoded or text/plain bodies) from triggering RPCs cross-site without a CORS
 // preflight.
 func HandleWithOptions[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(context.Context, Req) (Resp, error), opts HandlerOptions) {
-	pattern := ep.Path
-	if ep.Method != "" {
-		pattern = fmt.Sprintf("%s %s", ep.Method, ep.Path)
-		registerMethod(mux, ep.Method, ep.Path)
-	}
+	// Endpoint can be built as a literal, bypassing Define's check.
+	checkMethod(ep.Method, ep.Path)
+	pattern := fmt.Sprintf("%s %s", ep.Method, ep.Path)
+	registerMethod(mux, ep.Method, ep.Path)
 	limit := opts.MaxBodyBytes
 	if limit == 0 {
 		limit = DefaultMaxBodyBytes
 	}
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// RPC responses are usually per-user; a handler opts into caching with
+		// SetHeader, which runs later and overrides this.
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isJSONContentType(r.Header.Get("Content-Type")) {
 			writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 			return

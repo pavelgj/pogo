@@ -321,7 +321,9 @@ func StatusError(status int, msg string) error {
 }
 
 // MatchPattern matches a URL path against a route pattern supporting static segments
-// and :param captures (e.g. "/todos/:id").
+// and :param captures (e.g. "/todos/:id"). Path segments are percent-decoded first,
+// the same way the server routes, so "/%61dmin" matches "/admin" on both sides and
+// "/files/a%2Fb" captures "a/b".
 func MatchPattern(pattern, path string) (map[string]string, bool) {
 	pat := cleanPath(pattern)
 	p := cleanPath(path)
@@ -330,7 +332,42 @@ func MatchPattern(pattern, path string) (map[string]string, bool) {
 		return nil, true
 	}
 
-	return matchSegments(splitPath(pat), splitPath(p))
+	return matchSegments(splitPath(pat), unescapeSegments(splitPath(p)))
+}
+
+// unescapeSegments percent-decodes each path segment in place. A segment with a
+// malformed escape is left as is (net/http would have rejected the request anyway).
+func unescapeSegments(segs []string) []string {
+	for i, seg := range segs {
+		if strings.IndexByte(seg, '%') < 0 {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(seg))
+		ok := true
+		for j := 0; j < len(seg); j++ {
+			if seg[j] != '%' {
+				b.WriteByte(seg[j])
+				continue
+			}
+			if j+2 >= len(seg) {
+				ok = false
+				break
+			}
+			hi, ok1 := fromHex(seg[j+1])
+			lo, ok2 := fromHex(seg[j+2])
+			if !ok1 || !ok2 {
+				ok = false
+				break
+			}
+			b.WriteByte(hi<<4 | lo)
+			j += 2
+		}
+		if ok {
+			segs[i] = b.String()
+		}
+	}
+	return segs
 }
 
 func matchSegments(patParts, pathParts []string) (map[string]string, bool) {
@@ -354,16 +391,22 @@ func matchSegments(patParts, pathParts []string) (map[string]string, bool) {
 }
 
 // isLocalPath reports whether p is an origin-relative URL ("/x", "/x?y") that a
-// browser can't resolve to another origin: a single leading "/", no backslashes and
-// no ASCII control characters. Browsers treat "\" like "/" and silently drop tabs
-// and newlines, so "/\evil.example" and "/\t/evil.example" both mean
-// "//evil.example".
+// browser can't resolve to another origin: a single leading "/", no backslashes in
+// the path and no ASCII control characters. Browsers treat "\" like "/" in the path
+// and silently drop tabs and newlines, so "/\evil.example" and "/\t/evil.example"
+// both mean "//evil.example". A "\" in the query or fragment is just data.
 func isLocalPath(p string) bool {
 	if p == "" || p[0] != '/' || (len(p) > 1 && p[1] == '/') {
 		return false
 	}
+	inPath := true
 	for i := 0; i < len(p); i++ {
-		if c := p[i]; c == '\\' || c < 0x20 || c == 0x7f {
+		switch c := p[i]; {
+		case c < 0x20 || c == 0x7f:
+			return false
+		case c == '?' || c == '#':
+			inPath = false
+		case c == '\\' && inPath:
 			return false
 		}
 	}
