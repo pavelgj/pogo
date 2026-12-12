@@ -35,7 +35,7 @@ optional locally; tests that need them are skipped or narrowed with a log line.
 | `harness/` | Building and starting apps, `pogo dev`, the browser `Page` helpers |
 | `testapp/` | Fixture app exercising most framework features in one place |
 | `app_test.go` | Prod build: assets and caching, document, state, forms, error boundaries, navigation, wire |
-| `live_test.go` | Polled GET `UseQuery`, shallow query updates, keyboard shortcut with autofocus, pointer offsets, hydration attribute patching |
+| `live_test.go` | Polled GET `UseQuery`, shallow query updates, `UseHotkey` (real key presses, skipped in text fields), native modal `<dialog>` (Escape, focus restore), stick-to-bottom scrolling, `ClientWidth`, pointer offsets, hydration attribute patching |
 | `auth_test.go` | Cookie session via middleware, loader redirects, app data, client headers |
 | `jsi_test.go` | JS interop: a wrapped global library, ES modules, JS exceptions as errors, SRI on shared script tags, Chart.js from a CDN |
 | `examples_test.go` | Smoke tests for `examples/demo`, `examples/chartjs` and `examples/tailwind` |

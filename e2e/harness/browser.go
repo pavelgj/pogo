@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 // Timeouts for browser waits. Generous because TinyGo bundles and CI machines are slow
@@ -266,6 +269,50 @@ func (p *Page) Click(sel string) {
 func (p *Page) Type(sel, text string) {
 	p.t.Helper()
 	p.do("type into "+sel, chromedp.Focus(chromedp.CSS(sel), chromedp.NodeVisible), chromedp.KeyEvent(text))
+}
+
+// Press sends real key presses to whatever has focus, e.g. p.Press(kb.Escape)
+// or p.Press("k", chromedp.ModifierMeta). Unlike a synthetic dispatchEvent,
+// they trigger browser defaults such as Escape closing a modal <dialog>.
+//
+// Unlike chromedp.KeyEvent, the text rides on the keyDown (as Puppeteer does)
+// instead of a separate char event, so preventDefault on keydown suppresses
+// the text input as it would for a real key press.
+func (p *Page) Press(keys string, mods ...chromedp.Modifier) {
+	p.t.Helper()
+	var mask int64
+	for _, m := range mods {
+		mask |= int64(m)
+	}
+	p.do("press "+keys, chromedp.Func(func(ctx context.Context, tgt *chromedp.Target) error {
+		for _, r := range keys {
+			var down, up *input.DispatchKeyEventParams
+			text, unmodified := "", ""
+			for _, ev := range kb.Encode(r) {
+				ev.Modifiers |= mask
+				switch ev.Type {
+				case kb.KeyDown:
+					down = ev
+				case kb.KeyUp:
+					up = ev
+				case kb.KeyChar:
+					text, unmodified = ev.Text, ev.UnmodifiedText
+				}
+			}
+			// Like a real keyboard, Ctrl, Alt or Meta chords produce no text.
+			if text != "" && mask&^int64(chromedp.ModifierShift) == 0 {
+				down.Text, down.UnmodifiedText = text, unmodified
+			} else {
+				down.Type = input.DispatchKeyEventTypeRawKeyDown
+			}
+			for _, ev := range []*input.DispatchKeyEventParams{down, up} {
+				if _, err := cdp.Call(ctx, tgt, input.DispatchKeyEvent, *ev); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
 }
 
 // Fill replaces an input's value and fires input, like a paste.

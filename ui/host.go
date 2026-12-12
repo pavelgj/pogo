@@ -38,6 +38,33 @@ type HostActions interface {
 	ScrollIntoView(node HostNode)
 }
 
+// HostLayout is optionally implemented by Host drivers so DOMRef can read
+// element sizes and scroll positions (CSS pixels). Without it the DOMRef
+// getters return 0 and SetScrollTop does nothing.
+type HostLayout interface {
+	ScrollTop(node HostNode) float64
+	SetScrollTop(node HostNode, top float64)
+	ScrollHeight(node HostNode) float64
+	ClientHeight(node HostNode) float64
+	ClientWidth(node HostNode) float64
+}
+
+// HostDialog is optionally implemented by Host drivers to open and close
+// <dialog> elements as native modals via DOMRef.
+type HostDialog interface {
+	ShowModal(node HostNode)
+	Close(node HostNode)
+}
+
+// HostDocument is optionally implemented by Host drivers to support
+// document-level listeners (Ctx.UseDocumentEvent, Ctx.UseHotkey).
+type HostDocument interface {
+	AddDocumentListener(event string, handler func(Event)) (cleanup func())
+	// AppleKeyboard reports whether "mod" in hotkeys means Meta (Cmd) rather
+	// than Ctrl.
+	AppleKeyboard() bool
+}
+
 // HostHydrator is optionally implemented by Host drivers so hydration can patch
 // SSR attributes that differ from the client render and report each mismatch.
 // Without it, hydration re-applies every client attribute and reports nothing.

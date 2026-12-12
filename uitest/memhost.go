@@ -24,6 +24,8 @@ type memNode struct {
 	listeners map[string][]listenerEntry
 	parent    *memNode
 	children  []*memNode
+	layout    Layout
+	scrollTop float64
 }
 
 type memHost struct {
@@ -33,6 +35,8 @@ type memHost struct {
 	focused        *memNode
 	mismatches     []string
 	clock          *Clock
+	docListeners   map[string][]listenerEntry
+	appleKeyboard  bool
 }
 
 func newMemHost(opts []Option) *memHost {
@@ -84,6 +88,67 @@ func (h *memHost) Blur(node ui.HostNode) {
 
 func (h *memHost) ScrollIntoView(ui.HostNode) {}
 
+// Layout metrics come from Element.SetLayout (memhost has no layout engine).
+func (h *memHost) ScrollTop(node ui.HostNode) float64 { return node.(*memNode).scrollTop }
+
+func (h *memHost) SetScrollTop(node ui.HostNode, top float64) {
+	n := node.(*memNode)
+	n.scrollTop = max(0, min(top, n.layout.ScrollHeight-n.layout.ClientHeight))
+}
+
+func (h *memHost) ScrollHeight(node ui.HostNode) float64 { return node.(*memNode).layout.ScrollHeight }
+func (h *memHost) ClientHeight(node ui.HostNode) float64 { return node.(*memNode).layout.ClientHeight }
+func (h *memHost) ClientWidth(node ui.HostNode) float64  { return node.(*memNode).layout.ClientWidth }
+
+// ShowModal and Close toggle the open attribute. Close fires "close" like the
+// browser (synchronously here; the browser queues it).
+func (h *memHost) ShowModal(node ui.HostNode) {
+	n := node.(*memNode)
+	if _, open := n.attrs["open"]; !open {
+		h.SetAttr(n, "open", "")
+	}
+}
+
+func (h *memHost) Close(node ui.HostNode) {
+	n := node.(*memNode)
+	if _, open := n.attrs["open"]; !open {
+		return
+	}
+	delete(n.attrs, "open")
+	h.fire(n.listeners["close"], ui.NewEvent("close", "", false, "", nil, nil))
+}
+
+func (h *memHost) AddDocumentListener(event string, handler func(ui.Event)) func() {
+	if h.docListeners == nil {
+		h.docListeners = make(map[string][]listenerEntry)
+	}
+	h.nextListenerID++
+	id := h.nextListenerID
+	h.docListeners[event] = append(h.docListeners[event], listenerEntry{id: id, fn: handler})
+	return func() { h.docListeners[event] = removeListener(h.docListeners[event], id) }
+}
+
+func (h *memHost) AppleKeyboard() bool { return h.appleKeyboard }
+
+// fire runs listeners in a batch so their state updates flush once.
+func (h *memHost) fire(listeners []listenerEntry, evt ui.Event) {
+	h.batch(func() {
+		// Copy in case a handler re-renders and changes the listener list.
+		for _, entry := range append([]listenerEntry(nil), listeners...) {
+			entry.fn(evt)
+		}
+	})
+}
+
+func removeListener(list []listenerEntry, id int) []listenerEntry {
+	for i, entry := range list {
+		if entry.id == id {
+			return append(list[:i], list[i+1:]...)
+		}
+	}
+	return list
+}
+
 func (h *memHost) CreateText(text string) ui.HostNode {
 	return &memNode{text: text}
 }
@@ -134,15 +199,7 @@ func (h *memHost) AddEventListener(node ui.HostNode, event string, handler func(
 	h.nextListenerID++
 	id := h.nextListenerID
 	n.listeners[event] = append(n.listeners[event], listenerEntry{id: id, fn: handler})
-	return func() {
-		list := n.listeners[event]
-		for i, entry := range list {
-			if entry.id == id {
-				n.listeners[event] = append(list[:i], list[i+1:]...)
-				break
-			}
-		}
-	}
+	return func() { n.listeners[event] = removeListener(n.listeners[event], id) }
 }
 
 func (h *memHost) InsertBefore(parent, child, before ui.HostNode) {

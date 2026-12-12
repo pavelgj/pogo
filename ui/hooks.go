@@ -59,6 +59,95 @@ func (r *DOMRef) ScrollIntoView() {
 	}
 }
 
+func (r *DOMRef) layout() (HostLayout, bool) {
+	if r == nil || r.node == nil || r.host == nil {
+		return nil, false
+	}
+	l, ok := r.host.(HostLayout)
+	return l, ok
+}
+
+// ScrollTop returns the element's vertical scroll offset, or 0 if unmounted.
+func (r *DOMRef) ScrollTop() float64 {
+	if l, ok := r.layout(); ok {
+		return l.ScrollTop(r.node)
+	}
+	return 0
+}
+
+// SetScrollTop scrolls the element to top (clamped by the browser). Pair it
+// with ScrollHeight to stick a log to the bottom:
+//
+//	c.UseEffect(func() func() { box.SetScrollTop(box.ScrollHeight()); return nil }, len(lines))
+func (r *DOMRef) SetScrollTop(top float64) {
+	if l, ok := r.layout(); ok {
+		l.SetScrollTop(r.node, top)
+	}
+}
+
+// ScrollHeight returns the height of the element's content including the
+// part scrolled out of view, or 0 if unmounted.
+func (r *DOMRef) ScrollHeight() float64 {
+	if l, ok := r.layout(); ok {
+		return l.ScrollHeight(r.node)
+	}
+	return 0
+}
+
+// ClientHeight returns the element's inner height (padding included, no
+// borders or scrollbar), or 0 if unmounted.
+func (r *DOMRef) ClientHeight() float64 {
+	if l, ok := r.layout(); ok {
+		return l.ClientHeight(r.node)
+	}
+	return 0
+}
+
+// ClientWidth returns the element's inner width (padding included, no
+// borders or scrollbar), or 0 if unmounted.
+func (r *DOMRef) ClientWidth() float64 {
+	if l, ok := r.layout(); ok {
+		return l.ClientWidth(r.node)
+	}
+	return 0
+}
+
+// ShowModal opens the referenced <dialog> as a modal: the browser traps
+// focus inside it, renders ::backdrop, closes it on Escape and restores focus
+// on close. Drive it from state and listen for "close" so Escape updates the
+// state too:
+//
+//	c.UseEffect(func() func() {
+//		if open {
+//			dlg.ShowModal()
+//		} else {
+//			dlg.Close()
+//		}
+//		return nil
+//	}, open)
+//	return ui.Dialog(ui.AttachRef(dlg), ui.On("close", func(ui.Event) { setOpen(false) }), ...)
+//
+// It does nothing if the dialog is already open.
+func (r *DOMRef) ShowModal() {
+	if r == nil || r.node == nil || r.host == nil {
+		return
+	}
+	if d, ok := r.host.(HostDialog); ok {
+		d.ShowModal(r.node)
+	}
+}
+
+// Close closes the referenced <dialog> and fires its "close" event. It does
+// nothing if the dialog is not open.
+func (r *DOMRef) Close() {
+	if r == nil || r.node == nil || r.host == nil {
+		return
+	}
+	if d, ok := r.host.(HostDialog); ok {
+		d.Close(r.node)
+	}
+}
+
 // Ctx is passed to every component render function and provides hooks as methods.
 type Ctx struct {
 	rt     *Runtime
@@ -307,6 +396,15 @@ func valuesEqual(a, b any) bool {
 	}
 	if ta.Comparable() {
 		return a == b
+	}
+	// The same slice passed again (same backing array and length) is equal
+	// without walking it, so memoizing on a large slice that only changes
+	// by reassignment stays O(1) per render.
+	if ta.Kind() == reflect.Slice {
+		va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+		if va.Len() == vb.Len() && va.Pointer() == vb.Pointer() {
+			return true
+		}
 	}
 	return reflect.DeepEqual(a, b)
 }

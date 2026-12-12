@@ -149,7 +149,7 @@ func ProcessesPage(c *ui.Ctx, p ProcessesProps) ui.Node {
 }
 ```
 
-Timers are hooks too: `c.UseInterval(d, fn)` (zero pauses) and `c.UseTimeout(d, fn, deps...)` (a debounce). Both call the latest `fn` and stop on unmount.
+Timers are hooks too: `c.UseInterval(d, fn)` (zero pauses) and `c.UseTimeout(d, fn, deps...)` (a debounce). Both call the latest `fn` and stop on unmount. So are global shortcuts: `c.UseHotkey("mod+k", func() { setPaletteOpen(true) })`.
 
 ### 3. Wire Server and WASM Client
 
@@ -233,7 +233,7 @@ func TestTodosPage(t *testing.T) {
 }
 ```
 
-`rpc.Mock` runs mocked `rpc.UseMutation` and `rpc.UseQuery` calls synchronously so tests stay deterministic without `time.Sleep`. For timers and polling, mount with a fake clock: `clock := uitest.NewClock(); screen := uitest.Mount(node, uitest.WithClock(clock)); clock.Advance(2 * time.Second)`. Queries also work on an element (`screen.ByTestID("row-3").ByTestID("delete")`), and `el.Dispatch(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})` sends any event.
+`rpc.Mock` runs mocked `rpc.UseMutation` and `rpc.UseQuery` calls synchronously so tests stay deterministic without `time.Sleep`. For timers and polling, mount with a fake clock: `clock := uitest.NewClock(); screen := uitest.Mount(node, uitest.WithClock(clock)); clock.Advance(2 * time.Second)`. Queries also work on an element (`screen.ByTestID("row-3").ByTestID("delete")`), and `el.Dispatch(ui.Event{Type: "keydown", Key: "Enter", CtrlKey: true})` sends any event; `screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})` reaches `UseHotkey`/`UseDocumentEvent`. There is no layout engine, so fake sizes with `el.SetLayout(uitest.Layout{...})` and scroll with `el.Scroll(top)`.
 
 ### 6. Call Third-Party JavaScript (`pogo/jsi`)
 
@@ -282,8 +282,10 @@ For a fuller wrapper (typed config converted to `jsi.Obj`, a Go callback that re
 - **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render, and only during render: a hook called from an effect, cleanup, handler or goroutine panics.
 - **Hydration mismatches**: Hydration patches attributes that differ from the SSR markup, and `pogo dev` logs a console warning for each. Text and structure aren't patched, so keep the first client render equal to SSR (move client-only values like `time.Now()` or window size into an effect).
 - **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
-- **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render. Slice and map deps are deep-compared each render; for large ones pass a version counter instead.
-- **Keyboard shortcuts**: `ui.OnKeyDownEvent(func(e ui.Event))` exposes modifiers and `PreventDefault`; the element needs focus inside it (`ui.TabIndex(-1)` on a container), or listen on `document` via `jsi` for app-wide shortcuts.
+- **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render. Passing the same slice again is free (`c.UseMemo(sortRows, p.Rows, sort)` is fine for big tables); a slice rebuilt every render is deep-compared, so for large ones memoize the builder or pass a version counter.
+- **Keyboard shortcuts**: `c.UseHotkey("mod+k", fn)` for app-wide shortcuts (`mod` is Cmd on macOS, Ctrl elsewhere; plain keys like `"/"` are skipped while typing in a field). `c.UseDocumentEvent(name, fn)` for other document listeners (outside clicks). `ui.OnKeyDownEvent` only sees keys while focus is inside the element.
+- **Modals and measurement**: open `<dialog>` with `domRef.ShowModal()`/`.Close()` from an effect on `open`, plus `ui.On("close", ...)` to sync Escape back into state; the browser handles focus trap, backdrop and focus restore. `DOMRef` also has `ScrollTop`/`SetScrollTop`/`ScrollHeight`/`ClientHeight`/`ClientWidth` (0 until mounted, so read them in effects and handlers), e.g. to stick a log to the bottom or map pointer x to a chart index.
+- **Local times**: the browser's `time.Local` is a fixed offset taken at startup (no DST changes, Go and TinyGo alike) and usually differs from the server's, so format local times in an effect after mount; hydration does not patch text.
 - **Key dynamic lists**: `ui.Map(...)` returns a `ui.Node`, so pass it as a child (`ui.Ul(ui.Map(items, func(it Todo, _ int) ui.Node { return ui.Li(ui.Key(it.ID), ui.Text(it.Title)) }))`). Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component).
 - **Register routes from one list**: Add new routes to `shared.Routes` (`app.Routes(...)`), which feeds both `client.Register(shared.Routes...)` and `ServerConfig.Routes`, then add the `srv.HandleRoute` (nil loader for prop-less pages). The server panics at startup if the list and the handlers disagree. If a route still reaches the browser unregistered, the client logs an error (and shows the dev overlay), keeps the SSR markup instead of hydrating, and falls back to a full page load on navigation.
 - **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.

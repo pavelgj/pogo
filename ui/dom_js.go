@@ -19,6 +19,7 @@ type BrowserHost struct {
 	delegated    map[string]map[int]func(Event)
 	rootBound    map[string]js.Func
 	flushPending js.Func
+	apple        *bool // AppleKeyboard, detected on first use
 }
 
 // NewBrowserHost returns a Host backed by the current window.document.
@@ -68,6 +69,91 @@ func (h *BrowserHost) Blur(node HostNode) {
 
 func (h *BrowserHost) ScrollIntoView(node HostNode) {
 	node.(js.Value).Call("scrollIntoView")
+}
+
+func (h *BrowserHost) ScrollTop(node HostNode) float64 {
+	return node.(js.Value).Get("scrollTop").Float()
+}
+
+func (h *BrowserHost) SetScrollTop(node HostNode, top float64) {
+	node.(js.Value).Set("scrollTop", top)
+}
+
+func (h *BrowserHost) ScrollHeight(node HostNode) float64 {
+	return node.(js.Value).Get("scrollHeight").Float()
+}
+
+func (h *BrowserHost) ClientHeight(node HostNode) float64 {
+	return node.(js.Value).Get("clientHeight").Float()
+}
+
+func (h *BrowserHost) ClientWidth(node HostNode) float64 {
+	return node.(js.Value).Get("clientWidth").Float()
+}
+
+// ShowModal and Close check `open` first: showModal throws on a dialog that is
+// already open, and close on a closed one would be a silent no-op anyway.
+func (h *BrowserHost) ShowModal(node HostNode) {
+	el := node.(js.Value)
+	if el.Get("showModal").Type() == js.TypeFunction && !el.Get("open").Truthy() {
+		el.Call("showModal")
+	}
+}
+
+func (h *BrowserHost) Close(node HostNode) {
+	el := node.(js.Value)
+	if el.Get("close").Type() == js.TypeFunction && el.Get("open").Truthy() {
+		el.Call("close")
+	}
+}
+
+// AddDocumentListener implements HostDocument. Delegated element handlers
+// also listen on document, so the delegation listener is registered first
+// and an element handler's StopPropagation (which sets cancelBubble) keeps
+// the event from document listeners, as real bubbling would.
+func (h *BrowserHost) AddDocumentListener(event string, handler func(Event)) func() {
+	if isDelegatedEvent(event) {
+		h.ensureRootListener(event)
+	}
+	cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if len(args) == 0 {
+			return nil
+		}
+		jsEvt := args[0]
+		if jsEvt.Get("cancelBubble").Truthy() {
+			return nil
+		}
+		stopped := false
+		handler(wrapJSEvent(event, jsEvt, &stopped))
+		return nil
+	})
+	h.doc.Call("addEventListener", event, cb)
+	return func() {
+		h.doc.Call("removeEventListener", event, cb)
+		cb.Release()
+	}
+}
+
+// AppleKeyboard implements HostDocument.
+func (h *BrowserHost) AppleKeyboard() bool {
+	if h.apple == nil {
+		nav := js.Global().Get("navigator")
+		platform := ""
+		if ua := nav.Get("userAgentData"); ua.Truthy() {
+			if p := ua.Get("platform"); p.Type() == js.TypeString {
+				platform = p.String()
+			}
+		}
+		if platform == "" {
+			if p := nav.Get("platform"); p.Type() == js.TypeString {
+				platform = p.String()
+			}
+		}
+		p := strings.ToLower(platform)
+		apple := strings.HasPrefix(p, "mac") || strings.HasPrefix(p, "iphone") || strings.HasPrefix(p, "ipad") || strings.HasPrefix(p, "ipod")
+		h.apple = &apple
+	}
+	return *h.apple
 }
 
 func (h *BrowserHost) CreateText(text string) HostNode {
@@ -197,7 +283,7 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 	var checked bool
 	var key string
 	var button int
-	var ctrlKey, metaKey, shiftKey, altKey bool
+	var ctrlKey, metaKey, shiftKey, altKey, editable bool
 	if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
 		target := jsEvt.Get("target")
 		if !target.IsUndefined() && !target.IsNull() {
@@ -206,6 +292,9 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 			}
 			if c := target.Get("checked"); c.Type() == js.TypeBoolean {
 				checked = c.Bool()
+			}
+			if strings.HasPrefix(event, "key") {
+				editable = isEditableTarget(target)
 			}
 		}
 		if k := jsEvt.Get("key"); k.Type() == js.TypeString {
@@ -249,6 +338,7 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 	evt.MetaKey = metaKey
 	evt.ShiftKey = shiftKey
 	evt.AltKey = altKey
+	evt.TargetEditable = editable
 	if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
 		if x := jsEvt.Get("clientX"); x.Type() == js.TypeNumber {
 			evt.ClientX = x.Float()
@@ -258,6 +348,21 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 		}
 	}
 	return evt
+}
+
+func isEditableTarget(target js.Value) bool {
+	if ce := target.Get("isContentEditable"); ce.Type() == js.TypeBoolean && ce.Bool() {
+		return true
+	}
+	tag := target.Get("tagName")
+	if tag.Type() != js.TypeString {
+		return false
+	}
+	switch tag.String() {
+	case "INPUT", "TEXTAREA", "SELECT":
+		return true
+	}
+	return false
 }
 
 func (h *BrowserHost) InsertBefore(parent, child, before HostNode) {

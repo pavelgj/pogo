@@ -19,6 +19,11 @@ type Event struct {
 	ClientX, ClientY float64
 	OffsetX, OffsetY float64
 
+	// TargetEditable is set on keyboard events whose target accepts typing
+	// (input, textarea, select or contenteditable). UseHotkey uses it to
+	// leave plain keys to text fields.
+	TargetEditable bool
+
 	preventDefault  func()
 	stopPropagation func()
 }

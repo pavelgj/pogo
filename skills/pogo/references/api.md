@@ -17,17 +17,45 @@
 - `c.UseStateFunc(initial)` -> `(T, func(func(T) T))`
 - `c.UseMemo(func() T, deps...)` -> `T`
 - `c.UseRef(initial)` -> `*ui.Ref[T]` (`.Current`)
-- `c.UseDOMRef()` -> `*ui.DOMRef` (`.Focus()`, `.Blur()`, `.ScrollIntoView()`, `.IsMounted()`, `.Node()`)
+- `c.UseDOMRef()` -> `*ui.DOMRef` (`.Focus()`, `.Blur()`, `.ScrollIntoView()`, `.IsMounted()`, `.Node()`; measurement: `.ScrollTop()`, `.SetScrollTop(px)`, `.ScrollHeight()`, `.ClientHeight()`, `.ClientWidth()`, all 0 until mounted, so read them in effects or handlers; `<dialog>`: `.ShowModal()`, `.Close()`)
 - `c.UseEffect(func() func(), deps...)` (empty deps = run once on mount)
 - `c.UseEffectAlways(func() func())`
 - `c.UseContext(ctx)` -> `T`
 - `c.UseInterval(d, fn)`: calls `fn` every `d` while mounted; `d <= 0` pauses, changing `d` restarts. `c.UseTimeout(d, fn, deps...)`: calls `fn` once, `d` after mount and after each deps change (a debounce). Both always call the latest `fn`, so closures over current state are fine, and both stop on unmount. They run on a timer goroutine; setters are safe there.
+- `c.UseDocumentEvent(name, func(ui.Event))`: listens on `document` while mounted (latest fn, removed on unmount). Element handlers that call `StopPropagation` keep bubbling events from it.
+- `c.UseHotkey(combo, fn)`: global shortcut, calls `PreventDefault` on a match. Combos are `+`-joined modifiers (`ctrl`, `meta`/`cmd`, `alt`/`option`, `shift`, and `mod` = Cmd on Apple keyboards, Ctrl elsewhere) plus a key compared case-insensitively with `Event.Key` (`"k"`, `"escape"`, `"enter"`, `"arrowdown"`, `"space"`, `"?"`). Modifiers match exactly, except Shift is ignored for symbol keys like `"?"`. While typing in a field (`Event.TargetEditable`) only combos with ctrl, meta, alt or mod fire.
 - Hooks must run during render. Calling any hook from an effect, cleanup, event handler or goroutine panics with a message saying so.
-- Deps compare with `==` when comparable; slices and maps are deep-compared on every render. For large ones, pass a version number you bump on change instead.
+- Deps compare with `==` when comparable, so strings, numbers and structs of them are cheap. Slices and maps are deep-compared, except that the same slice passed again (same backing array and length) is equal immediately, so `c.UseMemo(sortRows, rows, sort)` costs nothing until `rows` is reassigned. A slice rebuilt every render (e.g. by `append` or a filter) is walked each time; for large ones, memoize the builder or pass a version number.
 
 ```go
 c.UseInterval(time.Second, func() { setNow(time.Now()) })
 c.UseTimeout(250*time.Millisecond, func() { setQuery(draft) }, draft) // search after typing stops
+c.UseHotkey("mod+k", func() { setPaletteOpen(true) })
+c.UseHotkey("/", search.Focus) // skipped while typing, so "/" still types in fields
+
+// Native modal: focus trap, ::backdrop, Escape and focus restore come from the browser.
+dlg := c.UseDOMRef()
+c.UseEffect(func() func() {
+	if open {
+		dlg.ShowModal()
+	} else {
+		dlg.Close()
+	}
+	return nil
+}, open)
+ui.Dialog(ui.AttachRef(dlg), ui.On("close", func(ui.Event) { setOpen(false) }), ...)
+
+// Log tail that sticks to the bottom unless the user scrolled up.
+follow := c.UseRef(true)
+c.UseEffect(func() func() {
+	if follow.Current {
+		box.SetScrollTop(box.ScrollHeight())
+	}
+	return nil
+}, len(lines))
+ui.Div(ui.AttachRef(box), ui.On("scroll", func(ui.Event) {
+	follow.Current = box.ScrollTop()+box.ClientHeight() >= box.ScrollHeight()-1
+}), ...)
 ```
 
 ### Elements & Attributes
@@ -40,18 +68,20 @@ c.UseTimeout(250*time.Millisecond, func() { setQuery(draft) }, draft) // search 
 ### Events
 - `On(eventName, func(ui.Event))` (works for custom Web Component events too)
 - `OnClick(func())`, `OnClickEvent(func(ui.Event))`, `OnInput(func(string))`, `OnChange(func(string))`, `OnCheck(func(bool))`, `OnSubmit(func())` (auto-calls `PreventDefault()`), `OnSubmitEvent(func(ui.Event))`, `OnKeyDown(func(string))`, `OnKeyDownEvent(func(ui.Event))` (modifiers, `PreventDefault`), `OnKeyUp(func(string))`, `OnFocus(func())`, `OnBlur(func())`, `OnMouseEnter(func())`, `OnMouseLeave(func())`
-- `ui.Event` fields: `Type`, `Value`, `Checked`, `Key`, `Button`, `CtrlKey`, `MetaKey`, `ShiftKey`, `AltKey`, `ClientX`/`ClientY` (viewport), `OffsetX`/`OffsetY` (relative to the innermost element under the pointer, which may be a child of the one with the handler); methods: `PreventDefault()`, `StopPropagation()`, `HasModifier()`
+- `ui.Event` fields: `Type`, `Value`, `Checked`, `Key`, `Button`, `CtrlKey`, `MetaKey`, `ShiftKey`, `AltKey`, `ClientX`/`ClientY` (viewport), `OffsetX`/`OffsetY` (relative to the innermost element under the pointer, which may be a child of the one with the handler), `TargetEditable` (keyboard events from an input, textarea, select or contenteditable); methods: `PreventDefault()`, `StopPropagation()`, `HasModifier()`
+- For app-wide shortcuts use `c.UseHotkey` (see Hooks). `OnKeyDownEvent` only sees keys while focus is inside the element:
 
 ```go
-ui.Div(ui.TabIndex(-1), ui.OnKeyDownEvent(func(e ui.Event) {
-	if e.Key == "k" && (e.CtrlKey || e.MetaKey) {
+ui.Input(ui.OnKeyDownEvent(func(e ui.Event) {
+	if e.Key == "Enter" && e.HasModifier() {
 		e.PreventDefault()
-		setPaletteOpen(true)
+		submit()
 	}
 }), ...)
 ```
 
 - Hydration patches attributes that differ between the SSR markup and the first client render (and removes extra ones), so markup that depends on client-only state still ends up correct. Under `pogo dev` each mismatch logs a console warning; fix them, since text and structure mismatches are not patched.
+- Local time: the WASM runtime (Go and TinyGo) sets `time.Local` to the browser's UTC offset once at startup, as a fixed zone: no DST transitions, so a date across a DST boundary formats with today's offset. Server and browser zones usually differ too, so format local times after mount (state set in an effect) rather than during the first render, or hydration leaves the server's text in place.
 
 ## `github.com/pavelgj/pogo/app`
 
@@ -187,8 +217,9 @@ Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` o
 ## `github.com/pavelgj/pogo/uitest`
 
 - `uitest.Mount(node, opts...)` / `uitest.Hydrate(node, opts...)` -> `*Screen`. `uitest.HydrateHTML(ssrHTML, node, opts...)` hydrates against given markup (e.g. SSR rendered with different data) and `.HydrationMismatches()` lists the attributes hydration had to patch.
-- `*Screen`: `.Update(node)`, `.Unmount()`, `.Flush()`, `.Text()`, `.HTML()`, `.ByTestID(id)`, `.QueryByTestID(id)`, `.AllByTestID(id)`, `.ByTag(tag)`, `.AllByTag(tag)`, `.ByText(substr)`
-- `*Element`: the same queries scoped to its subtree (`row.ByTestID("delete")`), `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`, `.Dispatch(ui.Event{...})` (any event by `Type`, no bubbling)
+- `*Screen`: `.Update(node)`, `.Unmount()`, `.Flush()`, `.Text()`, `.HTML()`, `.ByTestID(id)`, `.QueryByTestID(id)`, `.AllByTestID(id)`, `.ByTag(tag)`, `.AllByTag(tag)`, `.ByText(substr)`, `.DispatchDocument(ui.Event{...})` (fires `UseDocumentEvent`/`UseHotkey` listeners; set `TargetEditable: true` to simulate typing in a field)
+- `*Element`: the same queries scoped to its subtree (`row.ByTestID("delete")`), `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.HasAttr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`, `.Dispatch(ui.Event{...})` (any event by `Type`, no bubbling)
+- No layout engine: fake sizes with `el.SetLayout(uitest.Layout{ScrollHeight: 500, ClientHeight: 100, ClientWidth: 320})`; `el.Scroll(top)` simulates a user scroll (fires `scroll`), `el.ScrollTop()` reads what `DOMRef.SetScrollTop` set. `DOMRef.ShowModal`/`Close` toggle the dialog's `open` attribute (`el.HasAttr("open")`), and `Close` fires `close`. `uitest.WithAppleKeyboard()` makes `mod` mean Meta (default Ctrl).
 - Fake clock for `UseInterval`, `UseTimeout` and `UseQuery` polling: `uitest.NewClock()`, `uitest.WithClock(clock)`, `clock.Advance(d)` (fires due timers in order, synchronously), `clock.Pending()`.
 
 ```go
@@ -196,7 +227,8 @@ clock := uitest.NewClock()
 screen := uitest.Mount(ui.C(Counter, 0), uitest.WithClock(clock))
 screen.ByTestID("auto").Click()
 clock.Advance(3 * time.Second) // three ticks, no sleeping
-screen.ByTestID("row-2").Dispatch(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})
+screen.ByTestID("row-2").Dispatch(ui.Event{Type: "keydown", Key: "Enter", CtrlKey: true})
+screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true}) // c.UseHotkey("mod+k", ...)
 ```
 - SSR of `ui.TextArea(ui.Value(v))` and `ui.Select(ui.Value(v), ...)` renders the textarea content and the `selected` option, so hydrated screens see the same values.
 

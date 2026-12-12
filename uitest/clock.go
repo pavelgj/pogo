@@ -90,3 +90,9 @@ type Option func(*memHost)
 func WithClock(clock *Clock) Option {
 	return func(h *memHost) { h.clock = clock }
 }
+
+// WithAppleKeyboard makes "mod" in UseHotkey combos mean Meta (Cmd) instead
+// of the default Ctrl.
+func WithAppleKeyboard() Option {
+	return func(h *memHost) { h.appleKeyboard = true }
+}

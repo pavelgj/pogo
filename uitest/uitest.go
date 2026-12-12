@@ -197,6 +197,12 @@ func (e *Element) Attr(name string) string {
 	return e.node.attrs[name]
 }
 
+// HasAttr reports whether attribute name is set, e.g. a dialog's "open".
+func (e *Element) HasAttr(name string) bool {
+	_, ok := e.node.attrs[name]
+	return ok
+}
+
 // Value returns the live value property (or value attribute) of an input element.
 func (e *Element) Value() string {
 	if v, ok := e.node.props["value"].(string); ok {
@@ -261,13 +267,36 @@ func (e *Element) KeyDown(key string) {
 }
 
 func (e *Element) dispatch(eventName string, evt ui.Event) {
-	e.screen.host.batch(func() {
-		// Copy slice in case handler triggers a re-render that modifies listeners.
-		entries := append([]listenerEntry(nil), e.node.listeners[eventName]...)
-		for _, entry := range entries {
-			entry.fn(evt)
-		}
-	})
+	e.screen.host.fire(e.node.listeners[eventName], evt)
+}
+
+// DispatchDocument fires evt at document-level listeners (UseDocumentEvent,
+// UseHotkey). Set TargetEditable to simulate a keystroke in a text field:
+//
+//	screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})
+//	screen.DispatchDocument(ui.Event{Type: "keydown", Key: "/", TargetEditable: true})
+func (s *Screen) DispatchDocument(evt ui.Event) {
+	s.host.fire(s.host.docListeners[evt.Type], evt)
+}
+
+// Layout holds the element metrics DOMRef reads. The in-memory DOM has no
+// layout engine, so tests set them with Element.SetLayout.
+type Layout struct {
+	ScrollHeight, ClientHeight, ClientWidth float64
+}
+
+// SetLayout fakes the element's size for DOMRef.ScrollHeight, ClientHeight
+// and ClientWidth (and the range SetScrollTop clamps to).
+func (e *Element) SetLayout(l Layout) { e.node.layout = l }
+
+// ScrollTop returns the element's scroll offset (see DOMRef.SetScrollTop).
+func (e *Element) ScrollTop() float64 { return e.node.scrollTop }
+
+// Scroll simulates the user scrolling the element to top: it updates the
+// offset (clamped to the Layout) and dispatches a "scroll" event.
+func (e *Element) Scroll(top float64) {
+	e.screen.host.SetScrollTop(e.node, top)
+	e.dispatch("scroll", ui.NewEvent("scroll", "", false, "", nil, nil))
 }
 
 func findFirst(root *memNode, pred func(*memNode) bool) *memNode {
