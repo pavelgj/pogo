@@ -24,6 +24,9 @@ type Config struct {
 	Panic string `json:"panic"`
 	// Embed compiles all build assets into the server binary (same as `pogo build --embed`).
 	Embed bool `json:"embed"`
+	// MaxWasmGzip fails `pogo build` when the gzipped client bundle exceeds it (e.g. "250KB").
+	// gzip rather than brotli because pogo always produces it, so the check is reproducible.
+	MaxWasmGzip string `json:"maxWasmGzip"`
 }
 
 func loadConfig(dir string) (Config, error) {
@@ -50,6 +53,11 @@ func loadConfig(dir string) (Config, error) {
 	default:
 		return cfg, fmt.Errorf("pogo.json: panic must be \"print\" or \"trap\", got %q", cfg.Panic)
 	}
+	if cfg.MaxWasmGzip != "" {
+		if _, err := parseSize(cfg.MaxWasmGzip); err != nil {
+			return cfg, fmt.Errorf("pogo.json: maxWasmGzip: %w", err)
+		}
+	}
 	return cfg, nil
 }
 
@@ -73,6 +81,8 @@ func Main() {
 		err = runBuildCmd(args)
 	case "test":
 		err = runTestCmd(args)
+	case "check":
+		err = runCheckCmd(args)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -99,7 +109,8 @@ Usage:
   pogo new   <dir> [--module name] [--pogo-dir path]
   pogo dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
   pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--embed] [--analyze]
-  pogo test  [--dir .] [go test args...]`)
+  pogo test  [--dir .] [go test args...]
+  pogo check [--dir .]   (fails if the client imports heavy packages; prints the import chain)`)
 }
 
 func runTestCmd(args []string) error {

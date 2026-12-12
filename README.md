@@ -20,7 +20,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 
 - **Internal tools, dashboards, and self-hosted admin UIs**: One language, one `go.mod`, zero `node_modules` or JS bundler churn. Fast SSR, pure-Go component tests (`go test -race ./...`), and simple deployment matter more than shaving 30 KB off cold mobile loads.
 - **Web UIs bundled with Go CLIs or local dev tools**: If you already ship a Go binary that needs a local web console (observability UI, DB browser, dev dashboard), keeping the entire stack in one Go repo is much simpler than maintaining a separate Node/React frontend. `pogo build --embed` produces a single self-contained binary (WASM, CSS, and manifest compiled in), and `ServerConfig.DistFS` accepts any `fs.FS` if you embed assets yourself.
-- **Client-side Go logic**: Apps that already have real Go code (validators, parsers, policy engines, local-first tools) that you want to run in the browser while sharing exact types across server loaders and RPCs.
+- **Client-side Go logic**: Apps that already have real Go code (validators, parsers, policy engines, local-first tools) that you want to run in the browser while sharing exact types across server loaders and RPCs. `pogo check` (also run by `dev` and `build`) flags when a shared dependency drags `regexp`, `encoding/json`, `net/http`, etc. into the browser bundle and prints the import chain responsible.
 
 ### Probably use something else if
 
@@ -42,7 +42,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
-- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, and `--analyze` TinyGo bundle profiling.
+- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
 

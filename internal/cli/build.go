@@ -51,6 +51,7 @@ func runBuildCmd(args []string) error {
 	}
 
 	start := time.Now()
+	printDepWarnings(absDir, cfg.Client)
 	outDir := cfg.Out
 	if !filepath.IsAbs(outDir) {
 		outDir = filepath.Join(absDir, outDir)
@@ -163,6 +164,16 @@ func runBuildCmd(args []string) error {
 		fmt.Println()
 		if err := analyzeWASM(absDir, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "analyze warning: %v\n", err)
+		}
+	}
+	if cfg.MaxWasmGzip != "" {
+		// Checked last so the size table and analysis are visible when it fails.
+		limit, err := parseSize(cfg.MaxWasmGzip)
+		if err != nil {
+			return err
+		}
+		if wasmGzSize > limit {
+			return fmt.Errorf("client bundle is %s gzipped, over the maxWasmGzip budget of %s (run with --compiler tinygo --analyze to see what grew)", formatBytes(wasmGzSize), formatBytes(limit))
 		}
 	}
 	return nil

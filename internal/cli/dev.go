@@ -112,6 +112,8 @@ type devRunner struct {
 	appTarget    *url.URL
 	proxy        *httputil.ReverseProxy
 	lastBuildErr string
+	// lastDepWarnings is only touched from rebuild, which the watcher serializes.
+	lastDepWarnings string
 }
 
 func (r *devRunner) rebuild(compileGo bool) {
@@ -124,7 +126,8 @@ func (r *devRunner) rebuild(compileGo bool) {
 
 	var wg sync.WaitGroup
 	var wasmErr, srvErr error
-	wg.Add(2)
+	var depWarnings []depWarning
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		wasmErr = buildWASM(r.dir, r.cfg, r.wasmPath, false)
@@ -133,7 +136,13 @@ func (r *devRunner) rebuild(compileGo bool) {
 		defer wg.Done()
 		srvErr = buildServer(r.dir, r.cfg.Server, r.serverBin, false)
 	}()
+	go func() {
+		defer wg.Done()
+		// Errors are ignored: a broken package surfaces in the wasm build above.
+		depWarnings, _ = checkClientDeps(r.dir, r.cfg.Client)
+	}()
 	wg.Wait()
+	r.reportDepWarnings(depWarnings)
 
 	var errMsgs []string
 	if wasmErr != nil {
@@ -166,6 +175,25 @@ func (r *devRunner) rebuild(compileGo bool) {
 	r.mu.Unlock()
 	log.Printf("rebuilt and restarted in %s", time.Since(start).Round(time.Millisecond))
 	r.hub.broadcast("reload", "ok")
+}
+
+// reportDepWarnings logs heavy client imports when the set changes, so a new
+// dependency is flagged right away without repeating on every save.
+func (r *devRunner) reportDepWarnings(warnings []depWarning) {
+	var b strings.Builder
+	for _, w := range warnings {
+		b.WriteString("warning: " + w.String())
+	}
+	msg := b.String()
+	if msg == r.lastDepWarnings {
+		return
+	}
+	r.lastDepWarnings = msg
+	if msg == "" {
+		log.Printf("client imports are clean again")
+		return
+	}
+	log.Printf("heavy client imports detected:\n%s", msg)
 }
 
 func (r *devRunner) restartApp() error {

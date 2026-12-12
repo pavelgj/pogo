@@ -50,6 +50,7 @@ Common commands (shown with `pogo`; substitute `go run github.com/pavelgj/pogo@l
 pogo new my-app                                    # Scaffold a starter project
 pogo dev                                           # Live-reload dev server (Go WASM, ~170ms rebuilds)
 pogo test -v ./...                                 # Pure-Go unit, SSR, hydration, and mocked-RPC tests
+pogo check                                         # Fail if the client (incl. third-party deps) imports heavy packages
 pogo build --compiler tinygo --analyze             # Optimized prod build (TinyGo + wasm-opt + gzip/brotli)
 ./dist/server                                      # Run built production server (auto-detects dist/manifest.json)
 pogo build --compiler tinygo --embed               # Single-file dist/server with all assets compiled in
@@ -210,7 +211,7 @@ func TestTodosPage(t *testing.T) {
 
 ## Guardrails and Common Pitfalls
 
-- **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. Use `pogo/wire`, which matches `encoding/json` output on both sides but uses a small pure-Go codec on WASM. Run `pogo build --compiler tinygo --analyze` to catch accidental bloat.
+- **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. Use `pogo/wire`, which matches `encoding/json` output on both sides but uses a small pure-Go codec on WASM. Third-party packages used from `shared/` count too: `pogo dev`, `pogo build`, and `pogo check` print the import chain whenever the client reaches one of these, e.g. `cmd/client -> shared -> github.com/acme/validate -> regexp`. Fix by moving that dependency behind a server-only package or replacing it. Run `pogo build --compiler tinygo --analyze` to see per-package sizes.
 - **Isolate stateful child components**: Mount child components with `ui.C(Child, props)` or `ui.C0(Child)` (not by calling `Child(c, props)` directly) so each instance gets its own hook state.
 - **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render.
 - **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
@@ -228,4 +229,4 @@ After implementing or modifying a pogo feature:
 
 1. Run `go test -race ./...` to verify unit, SSR, hydration, and mocked-RPC tests.
 2. Verify WASM compilation: `GOOS=js GOARCH=wasm go build ./cmd/client`.
-3. If TinyGo is installed, verify bundle health: `pogo build --compiler tinygo --analyze`.
+3. Run `pogo check` (heavy client imports), and if TinyGo is installed, verify bundle health: `pogo build --compiler tinygo --analyze`.

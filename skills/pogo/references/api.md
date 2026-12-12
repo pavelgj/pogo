@@ -108,11 +108,14 @@ srv.Use(func(next http.Handler) http.Handler {
   "addr": ":3000",
   "compiler": "go",
   "panic": "print",
-  "embed": false
+  "embed": false,
+  "maxWasmGzip": "250KB"
 }
 ```
 
 `panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
+
+`maxWasmGzip` fails `pogo build` when the gzipped client bundle exceeds the budget (gzip, not brotli, because pogo always produces it). Pair it with `pogo check` in CI.
 
 `embed` (or `pogo build --embed`) compiles manifest, WASM, and `public/` into the server binary, so `dist/` contains just `server`. Assets are staged in `<server pkg>/_pogo_embed/` during the build (gitignored) and the glue code is injected with `go build -overlay`; no generated files are left in the source tree.
 
