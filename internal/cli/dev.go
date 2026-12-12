@@ -79,7 +79,7 @@ func runDevCmd(args []string) error {
 	defer procs.stop()
 
 	// Initial build + boot.
-	runner.rebuild(true)
+	runner.rebuild(nil, true)
 
 	// Start file watcher (watches both project dir and workspace module root if parent).
 	watchRoot := findModuleRoot(absDir)
@@ -121,9 +121,15 @@ type devRunner struct {
 	lastDepWarnings string
 }
 
-func (r *devRunner) rebuild(compileGo bool) {
+func (r *devRunner) rebuild(changed []string, compileGo bool) {
 	start := time.Now()
 	if !compileGo {
+		if cssOnly(changed) {
+			// The browser re-fetches its stylesheets in place, keeping component state.
+			r.hub.broadcast("css", "")
+			log.Printf("hot-swapped CSS")
+			return
+		}
 		r.hub.broadcast("reload", "asset")
 		log.Printf("reloaded static asset")
 		return
@@ -321,7 +327,7 @@ func (r *devRunner) watchLoop(ctx context.Context, root string) {
 			if len(changed) > 0 {
 				prev = curr
 				log.Printf("changed: %s", strings.Join(changed, ", "))
-				r.rebuild(goChanged)
+				r.rebuild(changed, goChanged)
 			}
 		}
 	}
@@ -377,6 +383,16 @@ func diffSnapshots(prev, curr map[string]fileSig) (changed []string, goChanged b
 		}
 	}
 	return changed, goChanged
+}
+
+// cssOnly reports whether every changed file is a stylesheet, so a hot swap is enough.
+func cssOnly(changed []string) bool {
+	for _, p := range changed {
+		if filepath.Ext(p) != ".css" {
+			return false
+		}
+	}
+	return len(changed) > 0
 }
 
 func isWatchedFile(name string) bool {

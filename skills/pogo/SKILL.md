@@ -48,7 +48,7 @@ Common commands (shown with `pogo`; substitute `go run github.com/pavelgj/pogo@l
 
 ```bash
 pogo new my-app                                    # Scaffold a starter project
-pogo dev                                           # Live-reload dev server (Go WASM, ~170ms rebuilds)
+pogo dev                                           # Live-reload dev server (Go WASM, ~170ms rebuilds; CSS-only edits hot-swap without reload)
 pogo test -v ./...                                 # Pure-Go unit, SSR, hydration, and mocked-RPC tests
 pogo check                                         # Fail if the client (incl. third-party deps) imports heavy packages
 pogo build --compiler tinygo --analyze             # Optimized prod build (TinyGo + wasm-opt + gzip/brotli)

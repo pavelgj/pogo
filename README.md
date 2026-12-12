@@ -87,7 +87,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 
 - **You rely heavily on the JS component ecosystem**: Off-the-shelf rich text editors, data grids, charting libraries, and accessible UI kits (Radix, shadcn, Monaco, etc.) live in JS/TS. Wrapping them from WASM gets tedious quickly.
 - **You are building a public, mobile-first consumer site**: Native JS frameworks still win on smallest cold-start payloads, bulk initial DOM creation (no WASM/JS bridge), and mature browser profiling/DevTools.
-- **You want stateful HMR and frontend-first DX**: `pogo dev` rebuilds in ~170 ms with standard Go, but it does a full page reload rather than preserving component state like Vite Fast Refresh.
+- **You want stateful HMR and frontend-first DX**: `pogo dev` rebuilds in ~170 ms with standard Go, but Go changes do a full page reload rather than preserving component state like Vite Fast Refresh (only CSS edits hot-swap in place).
 - **You only need light interactivity on top of Go SSR**: If you want 100% Go without a client-side VDOM runtime, Go + `templ` + HTMX/Datastar ships far less to the browser.
 
 ## Requirements
@@ -103,7 +103,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
-- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, `beforeBuild` / `devProcesses` hooks for external tools (Tailwind, esbuild, codegen), heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
+- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload with in-place CSS hot-swap (component state survives style edits), browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, `beforeBuild` / `devProcesses` hooks for external tools (Tailwind, esbuild, codegen), heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
 
@@ -115,7 +115,7 @@ go install github.com/pavelgj/pogo@latest
 
 ```bash
 pogo new my-app && cd my-app
-pogo dev                                   # live reload at http://localhost:3000 (~170ms rebuilds)
+pogo dev                                   # live reload at http://localhost:3000 (~170ms rebuilds, CSS hot-swaps)
 pogo test ./...                            # pure-Go component, SSR, hydration, and mocked-RPC tests
 pogo check                                 # fail if the client bundle pulls in heavy packages
 
@@ -151,7 +151,7 @@ Components set classes with `ui.Class(...)`, so Tailwind works as-is. Two setups
 srv := app.NewServer(app.ServerConfig{Stylesheets: []string{"/public/styles.css"}, ...})
 ```
 
-`pogo dev` keeps the watcher running and reloads the page when `public/styles.css` changes; `pogo build` regenerates and content-hashes it.
+`pogo dev` keeps the watcher running. Edits to `styles/app.css` hot-swap the regenerated `public/styles.css` without a reload; new classes in `.go` files rebuild and reload as usual. `pogo build` regenerates and content-hashes it.
 
 **Play CDN (prototyping).** No build step; add the script through `ServerConfig.Document`. It also styles classes added after hydration. Tailwind recommends it for development only, and it needs network access (vendor it into `public/` for offline or embedded tools).
 

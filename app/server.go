@@ -635,6 +635,23 @@ const devLiveReloadScript = `
   es.addEventListener("reload", function() {
     window.location.reload();
   });
+  // CSS-only changes: re-fetch same-origin stylesheets in place so component state
+  // survives. The old <link> is removed once the new one loads, avoiding a flash of
+  // unstyled content; if the new one fails, the old styles stay. Links already being
+  // replaced are skipped so rapid saves don't stack duplicates.
+  es.addEventListener("css", function() {
+    document.querySelectorAll('link[rel="stylesheet"]:not([data-pogo-stale])').forEach(function(link) {
+      const url = new URL(link.href);
+      if (url.origin !== location.origin) return;
+      url.searchParams.set("pogo-v", String(Date.now()));
+      const next = link.cloneNode();
+      next.href = url.href;
+      link.setAttribute("data-pogo-stale", "");
+      next.onload = function() { link.remove(); };
+      next.onerror = function() { next.remove(); link.removeAttribute("data-pogo-stale"); };
+      link.after(next);
+    });
+  });
   es.addEventListener("build_error", function(e) {
     showError("pogo build error", e.data);
   });

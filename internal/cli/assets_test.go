@@ -39,3 +39,20 @@ func TestCopyHashedPublicSkipsDotfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestCSSOnly(t *testing.T) {
+	for _, tc := range []struct {
+		changed []string
+		want    bool
+	}{
+		{[]string{"public/styles.css"}, true},
+		{[]string{"public/styles.css", "public/theme.css"}, true},
+		{[]string{"public/styles.css", "public/logo.svg"}, false},
+		{[]string{"pogo.json"}, false},
+		{nil, false},
+	} {
+		if got := cssOnly(tc.changed); got != tc.want {
+			t.Errorf("cssOnly(%v) = %v, want %v", tc.changed, got, tc.want)
+		}
+	}
+}
