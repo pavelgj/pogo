@@ -87,15 +87,25 @@ func (r RouteSpec[P]) WithHead(fn func(P) Head) RouteSpec[P] {
 
 // AppDataSpec defines typed global data (such as the signed-in user) loaded on
 // every SSR request and client-side navigation and shared with Layout and all pages.
+// An app can define several specs; each is keyed by its name in the page payload.
 type AppDataSpec[T any] struct {
-	ctx *ui.Context[T]
+	name string
+	ctx  *ui.Context[T]
 }
 
 // DefineAppData declares a typed global AppDataSpec shared between server and client.
-func DefineAppData[T any]() AppDataSpec[T] {
+// name keys the value in the page payload, so it must be unique within the app and
+// identical on both sides (declare the spec once in shared code).
+func DefineAppData[T any](name string) AppDataSpec[T] {
+	if name == "" {
+		panic("pogo: DefineAppData requires a non-empty name")
+	}
 	var zero T
-	return AppDataSpec[T]{ctx: ui.NewContext(zero)}
+	return AppDataSpec[T]{name: name, ctx: ui.NewContext(zero)}
 }
+
+// Name returns the key the spec uses in the page payload.
+func (s AppDataSpec[T]) Name() string { return s.name }
 
 // Provide wraps children with a specific AppData value (primarily for pure-Go uitest tests).
 func (s AppDataSpec[T]) Provide(val T, children ...ui.Node) ui.Node {
@@ -108,6 +118,8 @@ func UseAppData[T any](c *ui.Ctx, spec AppDataSpec[T]) T {
 }
 
 // RouterState is provided via RouterContext to all components inside Layout and pages.
+// Outside a Client (SSR, uitest) the navigation funcs are no-ops unless a test provides
+// its own via RouterContext.Provide.
 type RouterState struct {
 	Path     string
 	RawQuery string
@@ -129,7 +141,16 @@ func (r RouterState) QueryParam(key string) string {
 }
 
 // RouterContext exposes the active route and navigation helpers to components.
-var RouterContext = ui.NewContext(RouterState{Path: "/"})
+// Tests can provide their own state to observe navigation:
+//
+//	var went string
+//	app.RouterContext.Provide(app.RouterState{Path: "/login", Navigate: func(u string) { went = u }}, ui.C(LoginPage, props))
+var RouterContext = ui.NewContext(RouterState{
+	Path:     "/",
+	Navigate: func(string) {},
+	Replace:  func(string) {},
+	Reload:   func() {},
+})
 
 // UseRouter reads the current RouterState inside any component.
 func UseRouter(c *ui.Ctx) RouterState {
@@ -187,8 +208,13 @@ type PageData struct {
 	Head     Head              `json:"head,omitempty"`
 	Params   map[string]string `json:"params,omitempty"`
 	Props    wire.RawMessage   `json:"props,omitempty"`
-	AppData  wire.RawMessage   `json:"appData,omitempty"`
-	Redirect string            `json:"redirect,omitempty"`
+	// AppData holds each AppDataSpec value keyed by spec name.
+	AppData  map[string]wire.RawMessage `json:"appData,omitempty"`
+	Redirect string                     `json:"redirect,omitempty"`
+	// Status and Error describe a failed /_pogo/data load (404, StatusError, ...). AppData
+	// is still populated so the client renders its error view with fresh global data.
+	Status int    `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // Manifest describes hashed assets emitted by `pogo build`.

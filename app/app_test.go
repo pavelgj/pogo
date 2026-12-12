@@ -251,7 +251,7 @@ func TestAuthCookieBearerHeaderAndAppData(t *testing.T) {
 	}
 	type userKey struct{}
 
-	appDataKey := app.DefineAppData[globalData]()
+	appDataKey := app.DefineAppData[globalData]("global")
 	homeRoute := app.DefineRoute("/", "Home", func(c *ui.Ctx, _ struct{}) ui.Node {
 		return ui.P(ui.Text("home"))
 	})
@@ -349,8 +349,8 @@ func TestAuthCookieBearerHeaderAndAppData(t *testing.T) {
 	var pd app.PageData
 	_ = json.NewDecoder(dataResp.Body).Decode(&pd)
 	dataResp.Body.Close()
-	if !strings.Contains(string(pd.AppData), `"alice"`) {
-		t.Fatalf("expected AppData in /_pogo/data payload, got: %s", string(pd.AppData))
+	if !strings.Contains(string(pd.AppData["global"]), `"alice"`) {
+		t.Fatalf("expected AppData in /_pogo/data payload, got: %v", pd.AppData)
 	}
 
 	// 2. Bearer token flow via rpc.SetHeaderProvider (fresh client without cookies).

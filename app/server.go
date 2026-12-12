@@ -55,7 +55,10 @@ func SetHeader(ctx context.Context, key, value string) {
 	rpc.SetHeader(ctx, key, value)
 }
 
-type serverAppDataLoader func(ctx context.Context, r *http.Request) (raw wire.RawMessage, wrap func(ui.Node) ui.Node, err error)
+type serverAppData struct {
+	name string
+	load func(ctx context.Context, r *http.Request) (raw wire.RawMessage, wrap func(ui.Node) ui.Node, err error)
+}
 
 type serverRoute struct {
 	pattern string
@@ -70,7 +73,7 @@ type Server struct {
 	mux         *http.ServeMux
 	middlewares []func(http.Handler) http.Handler
 	routes      []serverRoute
-	loadAppData serverAppDataLoader
+	appData     []serverAppData
 	manifest    Manifest
 }
 
@@ -174,8 +177,15 @@ func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Contex
 
 // HandleAppData registers a global server loader whose typed value is provided to
 // Layout and all pages via app.UseAppData on every SSR load and client navigation.
+// Several specs can be registered; loaders run in registration order and the first
+// error (including app.Redirect) short-circuits the request.
 func (s *Server) HandleAppData[T any](spec AppDataSpec[T], load func(context.Context, *http.Request) (T, error)) {
-	s.loadAppData = func(ctx context.Context, r *http.Request) (wire.RawMessage, func(ui.Node) ui.Node, error) {
+	for _, d := range s.appData {
+		if d.name == spec.name {
+			panic("pogo: HandleAppData called twice for app data " + spec.name)
+		}
+	}
+	s.appData = append(s.appData, serverAppData{name: spec.name, load: func(ctx context.Context, r *http.Request) (wire.RawMessage, func(ui.Node) ui.Node, error) {
 		var val T
 		if load != nil {
 			var err error
@@ -186,13 +196,37 @@ func (s *Server) HandleAppData[T any](spec AppDataSpec[T], load func(context.Con
 		}
 		raw, err := json.Marshal(val)
 		if err != nil {
-			return nil, nil, fmt.Errorf("marshal app data: %w", err)
+			return nil, nil, fmt.Errorf("marshal app data %q: %w", spec.name, err)
 		}
 		wrap := func(child ui.Node) ui.Node {
 			return spec.Provide(val, child)
 		}
 		return raw, wrap, nil
+	}})
+}
+
+// loadAppData runs every registered app data loader. wrap provides all values to a subtree
+// and is nil when no app data is registered.
+func (s *Server) loadAppData(ctx context.Context, r *http.Request) (map[string]wire.RawMessage, func(ui.Node) ui.Node, error) {
+	if len(s.appData) == 0 {
+		return nil, nil, nil
 	}
+	raws := make(map[string]wire.RawMessage, len(s.appData))
+	wraps := make([]func(ui.Node) ui.Node, 0, len(s.appData))
+	for _, d := range s.appData {
+		raw, wrap, err := d.load(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
+		raws[d.name] = raw
+		wraps = append(wraps, wrap)
+	}
+	return raws, func(child ui.Node) ui.Node {
+		for i := len(wraps) - 1; i >= 0; i-- {
+			child = wraps[i](child)
+		}
+		return child
+	}, nil
 }
 
 // HandleRPC registers a typed JSON RPC endpoint on the server.
@@ -219,10 +253,6 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 	rawTarget := r.URL.Query().Get("path")
 	targetPath, rawQuery := SplitURL(rawTarget)
 	route, params := s.match(targetPath)
-	if route == nil {
-		http.Error(w, "route not found", http.StatusNotFound)
-		return
-	}
 
 	// Clone request with target path + query so loaders read r.URL.Query() identically
 	// during both initial SSR and client-side navigation.
@@ -231,19 +261,19 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 	reqCopy.URL.Path = targetPath
 	reqCopy.URL.RawQuery = rawQuery
 
-	var appDataJSON wire.RawMessage
-	if s.loadAppData != nil {
-		raw, _, err := s.loadAppData(reqCopy.Context(), reqCopy)
-		if err != nil {
-			s.writeDataError(w, err)
-			return
-		}
-		appDataJSON = raw
+	appDataJSON, _, err := s.loadAppData(reqCopy.Context(), reqCopy)
+	if err != nil {
+		s.writeDataError(w, targetPath, rawQuery, nil, err)
+		return
+	}
+	if route == nil {
+		s.writeDataError(w, targetPath, rawQuery, appDataJSON, NotFound())
+		return
 	}
 
 	rawProps, head, _, err := route.load(reqCopy.Context(), reqCopy)
 	if err != nil {
-		s.writeDataError(w, err)
+		s.writeDataError(w, targetPath, rawQuery, appDataJSON, err)
 		return
 	}
 
@@ -261,20 +291,23 @@ func (s *Server) handleRouteData(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func (s *Server) writeDataError(w http.ResponseWriter, err error) {
+// writeDataError answers a failed /_pogo/data load with a JSON PageData (and the error
+// status code) so the client can render its error view with fresh app data.
+func (s *Server) writeDataError(w http.ResponseWriter, path, rawQuery string, appData map[string]wire.RawMessage, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	var redir *RedirectError
 	if errors.As(err, &redir) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(PageData{Redirect: redir.Location})
 		return
 	}
+	status, msg := http.StatusInternalServerError, err.Error()
 	var routeErr *RouteError
 	if errors.As(err, &routeErr) {
-		http.Error(w, routeErr.Error(), routeErr.Status)
-		return
+		status, msg = routeErr.Status, routeErr.Error()
 	}
-	http.Error(w, err.Error(), http.StatusInternalServerError)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(PageData{Path: path, RawQuery: rawQuery, AppData: appData, Status: status, Error: msg})
 }
 
 func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
@@ -288,16 +321,10 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	reqCtx := rpc.WithResponseWriter(context.WithValue(r.Context(), paramsCtxKey{}, params), w)
 	reqWithCtx := r.WithContext(reqCtx)
 
-	var appDataJSON wire.RawMessage
-	var wrapAppData func(ui.Node) ui.Node
-	if s.loadAppData != nil {
-		raw, wrap, err := s.loadAppData(reqCtx, reqWithCtx)
-		if err != nil {
-			s.handlePageError(w, r, targetPath, rawQuery, nil, nil, err)
-			return
-		}
-		appDataJSON = raw
-		wrapAppData = wrap
+	appDataJSON, wrapAppData, err := s.loadAppData(reqCtx, reqWithCtx)
+	if err != nil {
+		s.handlePageError(w, r, targetPath, rawQuery, nil, nil, err)
+		return
 	}
 
 	if route == nil {
@@ -349,7 +376,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(doc)
 }
 
-func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetPath, rawQuery string, appDataJSON wire.RawMessage, wrapAppData func(ui.Node) ui.Node, err error) {
+func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetPath, rawQuery string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node, err error) {
 	var redir *RedirectError
 	if errors.As(err, &redir) {
 		code := redir.Code
@@ -367,7 +394,7 @@ func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetP
 	s.renderErrorPage(w, http.StatusInternalServerError, targetPath, rawQuery, err.Error(), appDataJSON, wrapAppData)
 }
 
-func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string, appDataJSON wire.RawMessage, wrapAppData func(ui.Node) ui.Node) {
+func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQuery, msg string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node) {
 	var pageNode ui.Node
 	if status == http.StatusNotFound && s.cfg.NotFoundView != nil {
 		pageNode = ui.C(s.cfg.NotFoundView, path)

@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/pavelgj/pogo/app"
@@ -10,6 +11,7 @@ import (
 // Layout wraps every page on both server (SSR) and client (hydration + navigation).
 func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 	router := app.UseRouter(c)
+	site := app.UseAppData(c, SiteData)
 
 	navLink := func(href, label string) ui.Node {
 		active := router.Path == href || (href != "/" && strings.HasPrefix(router.Path, href+"/"))
@@ -32,7 +34,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 			),
 			ui.Nav(ui.Class("nav"),
 				navLink("/", "Home"),
-				navLink("/todos", "Todos"),
+				navLink("/todos", fmt.Sprintf("Todos (%d)", site.OpenTodos)),
 				navLink("/about", "About"),
 			),
 			ui.If(router.Loading, ui.Span(ui.Class("badge"), ui.Text("Loading..."))),

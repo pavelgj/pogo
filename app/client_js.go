@@ -32,7 +32,7 @@ const (
 type Client struct {
 	layout       LayoutFunc
 	routes       []clientRoute
-	wrapAppData  func(raw wire.RawMessage, child ui.Node) ui.Node
+	appData      []clientAppData
 	notFoundView func(c *ui.Ctx, path string) ui.Node
 	errorView    func(c *ui.Ctx, status int, msg string) ui.Node
 
@@ -59,18 +59,29 @@ func (c *Client) SetErrorView(fn func(c *ui.Ctx, status int, msg string) ui.Node
 	c.errorView = fn
 }
 
+type clientAppData struct {
+	name string
+	wrap func(raw wire.RawMessage, child ui.Node) ui.Node
+}
+
 // RegisterAppData registers a shared AppDataSpec so global server data (such as the
 // signed-in user) is decoded on hydration and every navigation and provided via app.UseAppData.
+// Register every spec the server handles; unregistered ones are ignored on the client.
 func (c *Client) RegisterAppData[T any](spec AppDataSpec[T]) {
-	c.wrapAppData = func(raw wire.RawMessage, child ui.Node) ui.Node {
+	for _, d := range c.appData {
+		if d.name == spec.name {
+			panic("pogo: RegisterAppData called twice for app data " + spec.name)
+		}
+	}
+	c.appData = append(c.appData, clientAppData{name: spec.name, wrap: func(raw wire.RawMessage, child ui.Node) ui.Node {
 		var val T
 		if len(raw) > 0 {
 			if err := wire.Unmarshal(raw, &val); err != nil {
-				consoleError("pogo: decode appData failed: " + err.Error())
+				consoleError("pogo: decode appData " + spec.name + " failed: " + err.Error())
 			}
 		}
 		return spec.Provide(val, child)
-	}
+	}})
 }
 
 // Register adds a shared RouteSpec to the client-side router.
@@ -165,8 +176,9 @@ func (c *Client) buildTree() ui.Node {
 	if c.layout != nil {
 		rootContent = ui.C(c.layout, keyedPage)
 	}
-	if c.wrapAppData != nil {
-		rootContent = c.wrapAppData(c.current.AppData, rootContent)
+	for i := len(c.appData) - 1; i >= 0; i-- {
+		d := c.appData[i]
+		rootContent = d.wrap(c.current.AppData[d.name], rootContent)
 	}
 	return RouterContext.Provide(RouterState{
 		Path:     c.current.Path,
@@ -221,17 +233,38 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 		encoded := js.Global().Call("encodeURIComponent", fullTarget).String()
 		dataURL := "/_pogo/data?path=" + encoded
 		status, raw, err := fetchText(dataURL)
+		var failed PageData
+		if err == nil && (status < 200 || status >= 300) {
+			// pogo answers failed loads with a JSON PageData carrying Status/Error and fresh
+			// AppData; anything else (proxy pages, plain text) falls back to the raw body.
+			if wire.Unmarshal(raw, &failed) != nil || failed.Status == 0 {
+				msg := strings.TrimSpace(string(raw))
+				if msg == "" {
+					msg = fmt.Sprintf("HTTP %d", status)
+				}
+				failed = PageData{Status: status, Error: msg}
+			}
+			err = fmt.Errorf("%s", failed.Error)
+		}
 		if err != nil {
 			consoleError("pogo: navigation failed: " + err.Error())
 			c.mu.Lock()
 			c.loading = false
-			c.navErr = status
+			c.navErr = failed.Status
+			if c.navErr == 0 {
+				c.navErr = status
+			}
 			if c.navErr == 0 {
 				c.navErr = 500
 			}
 			c.navErrMsg = err.Error()
 			c.current.Path = targetPath
 			c.current.RawQuery = rawQuery
+			c.current.Params = nil
+			c.current.Props = nil
+			if failed.AppData != nil {
+				c.current.AppData = failed.AppData
+			}
 			errStatus := c.navErr
 			c.mu.Unlock()
 			// Keep the address bar in sync with the error view, so reload and back/forward
@@ -343,19 +376,9 @@ func fetchText(urlStr string) (int, []byte, error) {
 	onResp = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		resp := args[0]
 		status := resp.Get("status").Int()
-		ok := resp.Get("ok").Bool()
 
 		onText = js.FuncOf(func(_ js.Value, tArgs []js.Value) any {
-			txt := tArgs[0].String()
-			if !ok {
-				msg := strings.TrimSpace(txt)
-				if msg == "" {
-					msg = fmt.Sprintf("HTTP %d", status)
-				}
-				ch <- res{status: status, err: fmt.Errorf("%s", msg)}
-				return nil
-			}
-			ch <- res{status: status, body: []byte(txt)}
+			ch <- res{status: status, body: []byte(tArgs[0].String())}
 			return nil
 		})
 		onTextErr = js.FuncOf(func(_ js.Value, _ []js.Value) any {

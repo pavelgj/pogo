@@ -104,6 +104,17 @@ func main() {
 		})
 	})
 
+	// Global app data, refreshed on every page load and client navigation.
+	srv.HandleAppData(shared.SiteData, func(ctx context.Context, r *http.Request) (shared.SiteInfo, error) {
+		open := 0
+		for _, t := range store.List() {
+			if !t.Done {
+				open++
+			}
+		}
+		return shared.SiteInfo{OpenTodos: open}, nil
+	})
+
 	// SSR page routes + server data loaders.
 	srv.HandleRoute(shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
 		return shared.HomeProps{

@@ -30,6 +30,14 @@ type AboutProps struct {
 	GoVersion string `json:"goVersion"`
 }
 
+// SiteInfo is global app data: loaded on every SSR request and client navigation and
+// readable from Layout or any page via app.UseAppData, without threading it through props.
+type SiteInfo struct {
+	OpenTodos int `json:"openTodos"`
+}
+
+var SiteData = app.DefineAppData[SiteInfo]("site")
+
 // Page routes shared between SSR server and client-side router.
 var (
 	HomeRoute  = app.DefineRoute("/", "Home - pogo", HomePage)

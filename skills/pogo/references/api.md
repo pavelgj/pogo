@@ -37,8 +37,27 @@
 - `app.DefineRoute(pattern, title, viewFn)` -> `RouteSpec[P]` (supports `:param` segments)
 - `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`). `Meta` keys prefixed `og:`, `article:`, `profile:`, `fb:` render as `<meta property=...>`, others as `<meta name=...>`; client navigation replaces them.
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
-- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`
-- `app.DefineAppData[T]()` -> `AppDataSpec[T]` (`.Provide(val, children...)`), `app.UseAppData(c, spec)`
+- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
+
+```go
+var went string
+screen := uitest.Mount(app.RouterContext.Provide(
+	app.RouterState{Path: "/login", Navigate: func(u string) { went = u }},
+	ui.C(LoginPage, LoginProps{}),
+))
+```
+
+- `app.DefineAppData[T](name)` -> `AppDataSpec[T]` (`.Provide(val, children...)`), `app.UseAppData(c, spec)`. Several specs can coexist; `name` keys the value in the page payload and must be unique. Register each spec on both sides (`srv.HandleAppData` panics on duplicates). App data is also sent with 404/error responses, so error views see fresh values.
+
+```go
+var SessionData = app.DefineAppData[Session]("session")
+var FlagsData   = app.DefineAppData[Flags]("flags")
+
+srv.HandleAppData(SessionData, loadSession) // loaders run in order; an error or app.Redirect short-circuits
+srv.HandleAppData(FlagsData, loadFlags)
+client.RegisterAppData(SessionData)
+client.RegisterAppData(FlagsData)
+```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
 - Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
 - Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(route)`, `client.Hydrate("#app")`
