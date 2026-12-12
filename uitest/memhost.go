@@ -2,8 +2,10 @@ package uitest
 
 import (
 	"html"
+	"maps"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/pavelgj/pogo/ui"
 )
@@ -29,10 +31,26 @@ type memHost struct {
 	batchDepth     int
 	pendingFlushes []func()
 	focused        *memNode
+	mismatches     []string
+	clock          *Clock
 }
 
-func newMemHost() *memHost {
-	return &memHost{}
+func newMemHost(opts []Option) *memHost {
+	h := &memHost{}
+	for _, o := range opts {
+		o(h)
+	}
+	return h
+}
+
+// AfterFunc implements ui.HostClock. Fake-clock callbacks run in a batch so
+// their state updates flush once, like an event handler's.
+func (h *memHost) AfterFunc(d time.Duration, fn func()) (stop func()) {
+	if h.clock != nil {
+		return h.clock.afterFunc(d, func() { h.batch(fn) })
+	}
+	t := time.AfterFunc(d, fn)
+	return func() { t.Stop() }
 }
 
 func (h *memHost) CreateElement(tag string) ui.HostNode {
@@ -80,6 +98,14 @@ func (h *memHost) SetAttr(node ui.HostNode, name, value string) {
 
 func (h *memHost) RemoveAttr(node ui.HostNode, name string) {
 	delete(node.(*memNode).attrs, name)
+}
+
+func (h *memHost) Attrs(node ui.HostNode) map[string]string {
+	return maps.Clone(node.(*memNode).attrs)
+}
+
+func (h *memHost) HydrationMismatch(msg string) {
+	h.mismatches = append(h.mismatches, msg)
 }
 
 func (h *memHost) SetProp(node ui.HostNode, name string, value any) {

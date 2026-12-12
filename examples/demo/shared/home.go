@@ -1,6 +1,8 @@
 package shared
 
 import (
+	"time"
+
 	"github.com/pavelgj/pogo/ui"
 )
 
@@ -17,6 +19,7 @@ func HomePage(c *ui.Ctx, props HomeProps) ui.Node {
 func Counter(c *ui.Ctx, initial int) ui.Node {
 	count, setCount := c.UseState(initial)
 	step, setStep := c.UseState(1)
+	auto, setAuto := c.UseState(false)
 
 	doubled := c.UseMemo(func() int {
 		return count * 2
@@ -26,6 +29,14 @@ func Counter(c *ui.Ctx, initial int) ui.Node {
 		// Runs on mount and whenever count changes (browser only; skipped in SSR).
 		return nil
 	}, count)
+
+	// A zero interval pauses the timer. The latest callback runs on each tick, so
+	// reading count and step here is safe.
+	tick := time.Duration(0)
+	if auto {
+		tick = time.Second
+	}
+	c.UseInterval(tick, func() { setCount(count + step) })
 
 	return ui.Div(ui.Class("card"),
 		ui.H2(ui.Textf("Count: %d", count)),
@@ -48,6 +59,13 @@ func Counter(c *ui.Ctx, initial int) ui.Node {
 				ui.Data("testid", "reset"),
 				ui.OnClick(func() { setCount(initial) }),
 				ui.Text("Reset"),
+			),
+			ui.Button(
+				ui.Class("btn ghost"),
+				ui.Data("testid", "auto"),
+				ui.IfItem(auto, ui.Class("active")),
+				ui.OnClick(func() { setAuto(!auto) }),
+				ui.Text("Auto"),
 			),
 		),
 		ui.Div(ui.Class("row muted"),

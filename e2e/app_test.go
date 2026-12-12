@@ -24,6 +24,7 @@ func TestApp(t *testing.T) {
 		t.Run("navigation", func(t *testing.T) { testNavigation(t, app) })
 		t.Run("error view hydrates", func(t *testing.T) { testErrorViewHydrates(t, app) })
 		t.Run("wire", func(t *testing.T) { testWire(t, app) })
+		t.Run("live", func(t *testing.T) { testLive(t, app) })
 	})
 }
 

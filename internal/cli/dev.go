@@ -310,8 +310,11 @@ func (r *devRunner) handler() http.Handler {
 			fmt.Fprintf(w, `<!doctype html><html><body style="margin:0;background:#0f1115;color:#f87171;font:14px/1.5 ui-monospace,monospace;padding:24px;"><pre>pogo build error:
 
 %s</pre><script>
-const es = new EventSource("/_pogo/events");
-es.addEventListener("reload", () => location.reload());
+let es;
+const connect = () => { es = new EventSource("/_pogo/events"); es.addEventListener("reload", () => location.reload()); };
+addEventListener("pagehide", () => { if (es) { es.close(); es = null; } });
+addEventListener("pageshow", (e) => { if (e.persisted && !es) connect(); });
+connect();
 </script></body></html>`, html.EscapeString(buildErr))
 			return
 		}

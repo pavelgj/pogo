@@ -573,6 +573,10 @@ func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(co
 // ListenAndServe starts the HTTP server on ServerConfig.Addr.
 func (s *Server) ListenAndServe() error {
 	log.Printf("pogo server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
+	if allInterfaces(s.cfg.Addr) {
+		// pogo.json's addr only applies to `pogo dev`, so make the prod default visible.
+		log.Printf("pogo: %s accepts connections on all interfaces; set ServerConfig.Addr or POGO_ADDR=127.0.0.1:<port> to restrict it", s.cfg.Addr)
+	}
 	// No ReadTimeout/WriteTimeout: they would cut off streaming responses (SSE, long
 	// RPCs). Apps that need them can serve Handler() with their own http.Server.
 	srv := &http.Server{
@@ -986,9 +990,30 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+// allInterfaces reports whether addr binds every interface (":3000", "0.0.0.0:3000", "[::]:3000").
+func allInterfaces(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host == "" || (ip != nil && ip.IsUnspecified())
+}
+
 const devLiveReloadScript = `
 (function() {
-  const es = new EventSource("/_pogo/events");
+  // Chrome keeps pages in the back/forward cache with their EventSource open, and
+  // after ~6 cached pages the per-host connection limit stalls every request.
+  // Close on pagehide and reconnect when the page is restored.
+  let es = null;
+  function connect() {
+    es = new EventSource("/_pogo/events");
+    es.addEventListener("reload", onReload);
+    es.addEventListener("css", onCSS);
+    es.addEventListener("build_error", onBuildError);
+  }
+  addEventListener("pagehide", function() { if (es) { es.close(); es = null; } });
+  addEventListener("pageshow", function(e) { if (e.persisted && !es) connect(); });
   let overlay = null;
   function showError(title, msg) {
     if (!overlay) {
@@ -1001,14 +1026,14 @@ const devLiveReloadScript = `
   }
   // Lets the WASM client surface wiring mistakes (e.g. unregistered routes) loudly in dev.
   window.__pogoDevError = function(msg) { showError("pogo error", msg); };
-  es.addEventListener("reload", function() {
+  function onReload() {
     window.location.reload();
-  });
+  }
   // CSS-only changes: re-fetch same-origin stylesheets in place so component state
   // survives. The old <link> is removed once the new one loads, avoiding a flash of
   // unstyled content; if the new one fails, the old styles stay. Links already being
   // replaced are skipped so rapid saves don't stack duplicates.
-  es.addEventListener("css", function() {
+  function onCSS() {
     document.querySelectorAll('link[rel="stylesheet"]:not([data-pogo-stale])').forEach(function(link) {
       const url = new URL(link.href);
       if (url.origin !== location.origin) return;
@@ -1020,9 +1045,10 @@ const devLiveReloadScript = `
       next.onerror = function() { next.remove(); link.removeAttribute("data-pogo-stale"); };
       link.after(next);
     });
-  });
-  es.addEventListener("build_error", function(e) {
+  }
+  function onBuildError(e) {
     showError("pogo build error", e.data);
-  });
+  }
+  connect();
 })();
 `

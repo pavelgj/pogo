@@ -117,7 +117,7 @@ func Counter(c *ui.Ctx, initial int) ui.Node {
 }
 ```
 
-Use `rpc.UseMutation` inside pages to manage pending/error state and safely ignore completions after unmount:
+Use `rpc.UseMutation` inside pages to manage pending/error state; unmounting cancels calls in flight (`.Cancel()` does it on demand):
 
 ```go
 create := rpc.UseMutation(c, CreateTodoRPC)
@@ -131,6 +131,25 @@ addTodo := func() {
 	})
 }
 ```
+
+Use `rpc.UseQuery` for reads that refetch when their input changes or poll, and keep list state like sort and filters in the URL with a shallow `Replace` (no loader run):
+
+```go
+func ProcessesPage(c *ui.Ctx, p ProcessesProps) ui.Node {
+	router := app.UseRouter(c)
+	sort := router.Query.Get("sort")
+	// Initial is the loader's data (skips the first fetch); polling pauses in hidden tabs.
+	procs := rpc.UseQuery(c, ProcessesRPC, ProcessFilter{Sort: sort},
+		rpc.QueryOptions[ProcessList]{Initial: &p.Procs, Interval: 2 * time.Second})
+
+	sortBy := func(s string) {
+		router.Replace(router.Query.With("sort", s).String(), app.Shallow())
+	}
+	// render procs.Data, procs.Err, procs.Loading ...
+}
+```
+
+Timers are hooks too: `c.UseInterval(d, fn)` (zero pauses) and `c.UseTimeout(d, fn, deps...)` (a debounce). Both call the latest `fn` and stop on unmount.
 
 ### 3. Wire Server and WASM Client
 
@@ -190,9 +209,9 @@ Prefer `HttpOnly` session cookies for SSR apps (browsers send cookies automatica
 - Validate cookies or `Authorization` headers in `srv.Use(...)` middleware and attach the user to `r.Context()`. Client-side navigations reach middleware with the target page's URL (not `/_pogo/data`), so path-based guards cover them too.
 - Set cookies/headers inside typed RPCs or loaders using `rpc.SetCookie(ctx, cookie)` / `app.SetCookie(ctx, cookie)` / `app.SetHeader(ctx, k, v)`.
 - Share the signed-in user across `Layout` and all pages without repeating it in every route's props using `app.DefineAppData[Session]("session")` + `srv.HandleAppData` + `client.RegisterAppData` + `app.UseAppData(c, spec)`. Multiple named specs compose (e.g. `"session"` and `"flags"`).
-- In uitest, `router.Navigate`/`Reload` are no-ops by default; wrap the component in `app.RouterContext.Provide(app.RouterState{Navigate: ...}, ...)` to assert on navigation after a mocked login.
+- In uitest, `router.Navigate`/`Replace`/`Reload` are no-ops by default; wrap the component in `app.RouterContext.Provide(app.RouterState{Navigate: func(u string, _ ...app.NavOption) { ... }}, ...)` to assert on navigation after a mocked login.
 - Post-login redirects: pass user-supplied targets (`?next=`) through `app.SafeRedirectPath(next, "/")` before `app.Redirect` or `router.Navigate`.
-- CSRF: `srv.Handler()` rejects cross-site non-GET requests by default (`http.CrossOriginProtection`) and RPCs require `Content-Type: application/json`, so no token is needed for same-origin apps.
+- CSRF: `srv.Handler()` rejects cross-site non-GET requests by default (`http.CrossOriginProtection`) and RPCs require `Content-Type: application/json`, so no token is needed for same-origin apps. When poking RPCs with curl, add `-H 'Content-Type: application/json'` to `-d` (415 otherwise); GET RPCs take the request as `?q=<url-encoded JSON>`.
 - Error messages: outside `DevMode`, plain `errors.New(...)` from loaders and RPCs become a generic 500. Return `rpc.StatusError(422, "title is required")` / `app.StatusError(...)` for messages users should see.
 - For Bearer tokens or CSRF headers from WASM, register `rpc.SetHeaderProvider(func() map[string]string { ... })` once in `cmd/client/main.go` (applies to both RPCs and `/_pogo/data` navigations).
 
@@ -214,7 +233,7 @@ func TestTodosPage(t *testing.T) {
 }
 ```
 
-`rpc.Mock` runs mocked `rpc.UseMutation` calls synchronously so tests stay deterministic without `time.Sleep`.
+`rpc.Mock` runs mocked `rpc.UseMutation` and `rpc.UseQuery` calls synchronously so tests stay deterministic without `time.Sleep`. For timers and polling, mount with a fake clock: `clock := uitest.NewClock(); screen := uitest.Mount(node, uitest.WithClock(clock)); clock.Advance(2 * time.Second)`. Queries also work on an element (`screen.ByTestID("row-3").ByTestID("delete")`), and `el.Dispatch(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})` sends any event.
 
 ### 6. Call Third-Party JavaScript (`pogo/jsi`)
 
@@ -260,9 +279,11 @@ For a fuller wrapper (typed config converted to `jsi.Obj`, a Go callback that re
 
 - **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. Use `pogo/wire`, which matches `encoding/json` output on both sides but uses a small pure-Go codec on WASM. Third-party packages used from `shared/` count too: `pogo dev`, `pogo build`, and `pogo check` print the import chain whenever the client reaches one of these, e.g. `cmd/client -> shared -> github.com/acme/validate -> regexp`. Fix by moving that dependency behind a server-only package or replacing it. Run `pogo build --compiler tinygo --analyze` to see per-package sizes.
 - **Isolate stateful child components**: Mount child components with `ui.C(Child, props)` or `ui.C0(Child)` (not by calling `Child(c, props)` directly) so each instance gets its own hook state.
-- **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render.
+- **Stable hook order**: Call `c.UseState`, `c.UseMemo`, `c.UseEffect`, etc. unconditionally in the same order on every render, and only during render: a hook called from an effect, cleanup, handler or goroutine panics.
+- **Hydration mismatches**: Hydration patches attributes that differ from the SSR markup, and `pogo dev` logs a console warning for each. Text and structure aren't patched, so keep the first client render equal to SSR (move client-only values like `time.Now()` or window size into an effect).
 - **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
-- **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render.
+- **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render. Slice and map deps are deep-compared each render; for large ones pass a version counter instead.
+- **Keyboard shortcuts**: `ui.OnKeyDownEvent(func(e ui.Event))` exposes modifiers and `PreventDefault`; the element needs focus inside it (`ui.TabIndex(-1)` on a container), or listen on `document` via `jsi` for app-wide shortcuts.
 - **Key dynamic lists**: `ui.Map(...)` returns a `ui.Node`, so pass it as a child (`ui.Ul(ui.Map(items, func(it Todo, _ int) ui.Node { return ui.Li(ui.Key(it.ID), ui.Text(it.Title)) }))`). Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component).
 - **Register routes from one list**: Add new routes to `shared.Routes` (`app.Routes(...)`), which feeds both `client.Register(shared.Routes...)` and `ServerConfig.Routes`, then add the `srv.HandleRoute` (nil loader for prop-less pages). The server panics at startup if the list and the handlers disagree. If a route still reaches the browser unregistered, the client logs an error (and shows the dev overlay), keeps the SSR markup instead of hydrating, and falls back to a full page load on navigation.
 - **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.

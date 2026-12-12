@@ -228,11 +228,11 @@ func (c *Client) buildTree() ui.Node {
 		Query:    ParseQuery(c.current.RawQuery),
 		Params:   c.current.Params,
 		Loading:  c.loading,
-		Navigate: func(u string) {
-			c.navigate(u, navPush)
+		Navigate: func(u string, opts ...NavOption) {
+			c.navigate(u, navPush, opts...)
 		},
-		Replace: func(u string) {
-			c.navigate(u, navReplace)
+		Replace: func(u string, opts ...NavOption) {
+			c.navigate(u, navReplace, opts...)
 		},
 		Reload: func() {
 			c.mu.Lock()
@@ -250,8 +250,9 @@ func formatFullURL(path, rawQuery string) string {
 	return path + "?" + rawQuery
 }
 
-func (c *Client) navigate(rawURL string, mode navMode) {
-	if strings.HasPrefix(rawURL, "?") {
+func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
+	// Query-only URLs stay on the current path; "" is an empty Query.String().
+	if rawURL == "" || strings.HasPrefix(rawURL, "?") {
 		c.mu.Lock()
 		rawURL = c.current.Path + rawURL
 		c.mu.Unlock()
@@ -269,6 +270,16 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 	curFull := formatFullURL(c.current.Path, c.current.RawQuery)
 	if mode != navReload && fullTarget == curFull && !c.loading {
 		c.mu.Unlock()
+		return
+	}
+	if collectNavOptions(opts).shallow && targetPath == c.current.Path && !c.loading && c.navErr == 0 {
+		// Same page, new query: keep Props and Params, skip the loader.
+		c.current.RawQuery = rawQuery
+		c.mu.Unlock()
+		c.updateHistory(mode, fullTarget)
+		if c.rt != nil {
+			c.rt.Update(c.buildTree())
+		}
 		return
 	}
 	c.loading = true

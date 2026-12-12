@@ -172,15 +172,17 @@ func UseAppData[T any](c *ui.Ctx, spec AppDataSpec[T]) T {
 type RouterState struct {
 	Path     string
 	RawQuery string
-	Query    map[string][]string
+	Query    Query
 	Params   map[string]string
 	Loading  bool
 	// Navigate and Replace move within the app: url must be a same-origin path
-	// ("/todos?filter=done") or a query on the current path ("?filter=done").
+	// ("/todos?filter=done") or a query on the current path ("?filter=done", or ""
+	// for no query, which is what an empty Query.String() returns).
 	// Anything else (external or "javascript:" URLs) is ignored with a console
 	// error, so passing user input such as ?next= can't redirect off-site.
-	Navigate func(url string)
-	Replace  func(url string)
+	// Pass app.Shallow() to update only the query without running the loader.
+	Navigate func(url string, opts ...NavOption)
+	Replace  func(url string, opts ...NavOption)
 	Reload   func()
 }
 
@@ -197,11 +199,11 @@ func (r RouterState) QueryParam(key string) string {
 // Tests can provide their own state to observe navigation:
 //
 //	var went string
-//	app.RouterContext.Provide(app.RouterState{Path: "/login", Navigate: func(u string) { went = u }}, ui.C(LoginPage, props))
+//	app.RouterContext.Provide(app.RouterState{Path: "/login", Navigate: func(u string, _ ...app.NavOption) { went = u }}, ui.C(LoginPage, props))
 var RouterContext = ui.NewContext(RouterState{
 	Path:     "/",
-	Navigate: func(string) {},
-	Replace:  func(string) {},
+	Navigate: func(string, ...NavOption) {},
+	Replace:  func(string, ...NavOption) {},
 	Reload:   func() {},
 })
 
@@ -462,12 +464,12 @@ func SplitURL(raw string) (path string, rawQuery string) {
 }
 
 // ParseQuery parses an URL query string without importing net/url (keeps WASM bundles small).
-func ParseQuery(rawQuery string) map[string][]string {
+func ParseQuery(rawQuery string) Query {
 	rawQuery = strings.TrimPrefix(rawQuery, "?")
 	if rawQuery == "" {
 		return nil
 	}
-	out := make(map[string][]string)
+	out := make(Query)
 	for _, pair := range strings.Split(rawQuery, "&") {
 		if pair == "" {
 			continue

@@ -51,11 +51,12 @@ func SetHeader(ctx context.Context, key, value string) {
 }
 
 func doJSONRequest(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+	target, body := requestTarget(method, path, payload)
 	var bodyReader io.Reader
-	if method != http.MethodGet && method != http.MethodHead && len(payload) > 0 {
-		bodyReader = bytes.NewReader(payload)
+	if len(body) > 0 {
+		bodyReader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, DefaultBaseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, DefaultBaseURL+target, bodyReader)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -132,7 +133,9 @@ func Handle[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp], fn func(c
 
 // HandleWithOptions is Handle with explicit HandlerOptions.
 //
-// Requests other than GET/HEAD must be sent with Content-Type: application/json. Besides
+// GET/HEAD requests carry Req as JSON in the q query parameter (?q={"id":1}), which
+// is what Endpoint.Call sends. Other methods send it as the body and must use
+// Content-Type: application/json (a bare `curl -d` gets 415). Besides
 // matching what Endpoint.Call sends, this keeps plain HTML forms (which can only send
 // form-encoded or text/plain bodies) from triggering RPCs cross-site without a CORS
 // preflight.
@@ -154,7 +157,13 @@ func HandleWithOptions[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp]
 			return
 		}
 		var req Req
-		if r.Body != nil && r.ContentLength != 0 {
+		if q, ok := r.URL.Query()["q"]; ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			// Endpoint.Call sends GET requests as ?q=<json> (see requestTarget).
+			if status, msg := decodeJSONBody(strings.NewReader(q[0]), &req); status != 0 {
+				writeJSONError(w, status, msg)
+				return
+			}
+		} else if r.Body != nil && r.ContentLength != 0 {
 			body := r.Body
 			if limit > 0 {
 				body = http.MaxBytesReader(w, r.Body, limit)

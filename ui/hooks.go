@@ -61,10 +61,13 @@ func (r *DOMRef) ScrollIntoView() {
 
 // Ctx is passed to every component render function and provides hooks as methods.
 type Ctx struct {
-	rt        *Runtime
-	fiber     *fiber
-	cursor    int
-	ssr       bool
+	rt     *Runtime
+	fiber  *fiber
+	cursor int
+	ssr    bool
+	// done is set once the render function returns. Slot-based hooks called
+	// afterwards (cleanups, handlers, goroutines) would read the wrong slot.
+	done      bool
 	ctxValues map[uint64]any
 }
 
@@ -86,6 +89,10 @@ type effectSlot struct {
 }
 
 func (c *Ctx) nextSlot(init func() any) any {
+	if c.done {
+		panic("ui: hook called after the component's render returned (in an effect, cleanup, event handler or goroutine). " +
+			"Hooks must run during render: read what you need there (or keep it in a Ref) and use that value instead")
+	}
 	idx := c.cursor
 	c.cursor++
 	if idx < len(c.fiber.hooks) {

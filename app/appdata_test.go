@@ -1,3 +1,5 @@
+//go:build !(js && wasm)
+
 package app_test
 
 import (
@@ -150,7 +152,7 @@ func TestRouterDefaultsAreNoOpsInTests(t *testing.T) {
 	// With a test router: navigation is observable.
 	var went string
 	screen = uitest.Mount(app.RouterContext.Provide(
-		app.RouterState{Path: "/login", Navigate: func(u string) { went = u }},
+		app.RouterState{Path: "/login", Navigate: func(u string, _ ...app.NavOption) { went = u }},
 		ui.C(page, struct{}{}),
 	))
 	screen.ByTestID("go").Click()

@@ -17,6 +17,10 @@ type Runtime struct {
 	flushScheduled bool
 	flushing       bool
 	pendingEffects []*effectSlot
+	// pendingFocus is the first client-mounted element with autofocus in the
+	// current commit. Browsers ignore the attribute on inserted nodes, so it
+	// is focused once the commit is attached to the document.
+	pendingFocus HostNode
 }
 
 // eventSlot holds a mutable Go callback behind a single stable Host listener so
@@ -171,6 +175,12 @@ func (rt *Runtime) queueEffect(slot *effectSlot) {
 }
 
 func (rt *Runtime) runPendingEffects() {
+	if rt.pendingFocus != nil {
+		if a, ok := rt.host.(HostActions); ok {
+			a.Focus(rt.pendingFocus)
+		}
+		rt.pendingFocus = nil
+	}
 	for len(rt.pendingEffects) > 0 {
 		effects := rt.pendingEffects
 		rt.pendingEffects = nil
@@ -201,6 +211,7 @@ func (rt *Runtime) rerenderComponent(f *fiber) {
 			ctxValues: f.ctxValues,
 		}
 		nextNode := f.node.comp.render(ctx)
+		ctx.done = true
 		anchor := nextHostAnchor(f)
 		f.child = rt.reconcileFiber(f.child, nextNode, f, f.parentHost, f.ctxValues, anchor)
 	}()
@@ -273,6 +284,11 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 		}
 		rt.attachEvents(f, el.events)
 		rt.bindRef(f, el.domRef)
+		if rt.pendingFocus == nil {
+			if _, ok := el.getAttr("autofocus"); ok {
+				rt.pendingFocus = dom
+			}
+		}
 		if !el.hasRaw && len(el.children) > 0 {
 			f.children = make([]*fiber, len(el.children))
 			for i, ch := range el.children {
@@ -329,6 +345,7 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 			ctxValues: ctxValues,
 		}
 		rendered := n.comp.render(ctx)
+		ctx.done = true
 		f.child = rt.mountFiber(rendered, f, parentHost, ctxValues, anchor)
 		return f
 	}
@@ -364,6 +381,7 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			dom := cursor.current
 			cursor.current = rt.host.NextSibling(cursor.current)
 			f.hostNode = dom
+			rt.hydrateAttrs(f, dom, el)
 			for _, p := range el.props {
 				if p.name == "innerHTML" {
 					continue // SSR already populated innerHTML
@@ -443,6 +461,7 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 			ctxValues: ctxValues,
 		}
 		rendered := n.comp.render(ctx)
+		ctx.done = true
 		f.child = rt.hydrateFiber(rendered, f, parentHost, ctxValues, cursor)
 		return f
 	}
@@ -529,6 +548,7 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 			ctxValues: ctxValues,
 		}
 		rendered := next.comp.render(ctx)
+		ctx.done = true
 		old.child = rt.reconcileFiber(old.child, rendered, old, parentHost, ctxValues, anchor)
 		return old
 	}

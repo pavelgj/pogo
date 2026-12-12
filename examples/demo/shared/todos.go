@@ -31,7 +31,7 @@ func TodosPage(c *ui.Ctx, props TodosProps) ui.Node {
 	router := app.UseRouter(c)
 	items, updateItems := c.UseStateFunc(props.Items)
 	draft, setDraft := c.UseState("")
-	filter, setFilter := c.UseState(parseFilter(router.QueryParam("filter")))
+	filter, setFilter := c.UseState(parseFilter(router.Query.Get("filter")))
 	inputRef := c.UseDOMRef()
 
 	create := rpc.UseMutation(c, CreateTodoRPC)
@@ -108,13 +108,13 @@ func TodosPage(c *ui.Ctx, props TodosProps) ui.Node {
 
 	selectFilter := func(f todoFilter) {
 		setFilter(f)
-		if router.Replace != nil {
-			if f == filterAll {
-				router.Replace("/todos")
-			} else {
-				router.Replace("/todos?filter=" + string(f))
-			}
+		// Keep the filter in the URL for reloads and sharing. Shallow skips the
+		// loader: the list is already here, only the query changes.
+		q := router.Query.With("filter", string(f))
+		if f == filterAll {
+			q = router.Query.Without("filter")
 		}
+		router.Replace(q.String(), app.Shallow())
 	}
 
 	filterBtn := func(f todoFilter, label string) ui.Node {

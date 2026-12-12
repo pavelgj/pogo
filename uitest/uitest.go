@@ -15,8 +15,8 @@ type Screen struct {
 }
 
 // Mount mounts root into a fresh in-memory DOM container.
-func Mount(root ui.Node) *Screen {
-	host := newMemHost()
+func Mount(root ui.Node, opts ...Option) *Screen {
+	host := newMemHost(opts)
 	container := host.CreateElement("div").(*memNode)
 	rt := ui.Mount(host, container, root)
 	return &Screen{host: host, container: container, rt: rt}
@@ -24,13 +24,25 @@ func Mount(root ui.Node) *Screen {
 
 // Hydrate renders root via SSR (ui.RenderToString), parses the resulting HTML into an
 // in-memory DOM tree, and hydrates root onto those exact DOM nodes.
-func Hydrate(root ui.Node) *Screen {
-	host := newMemHost()
+func Hydrate(root ui.Node, opts ...Option) *Screen {
+	return HydrateHTML(ui.RenderToString(root), root, opts...)
+}
+
+// HydrateHTML hydrates root onto the given server markup, e.g. to check how the
+// client handles SSR output rendered with different data. Differences that
+// hydration patched are listed by HydrationMismatches.
+func HydrateHTML(ssrHTML string, root ui.Node, opts ...Option) *Screen {
+	host := newMemHost(opts)
 	container := host.CreateElement("div").(*memNode)
-	ssrHTML := ui.RenderToString(root)
 	parseSSRHTML(container, ssrHTML)
 	rt := ui.Hydrate(host, container, root)
 	return &Screen{host: host, container: container, rt: rt}
+}
+
+// HydrationMismatches returns the attribute differences between the server
+// markup and the client render that hydration patched (empty when they agree).
+func (s *Screen) HydrationMismatches() []string {
+	return s.host.mismatches
 }
 
 // Update re-renders the root tree against a new Node.
@@ -65,59 +77,97 @@ func (s *Screen) HTML() string {
 }
 
 // ByTestID finds the first element with data-testid="<id>". Panics if not found.
-func (s *Screen) ByTestID(id string) *Element {
-	el := s.QueryByTestID(id)
-	if el == nil {
-		panic(fmt.Sprintf("uitest: no element with data-testid=%q in %s", id, s.HTML()))
-	}
-	return el
-}
+func (s *Screen) ByTestID(id string) *Element { return mustFind(s, s.container, byTestID(id)) }
 
 // QueryByTestID finds the first element with data-testid="<id>", or returns nil.
-func (s *Screen) QueryByTestID(id string) *Element {
-	n := findFirst(s.container, func(n *memNode) bool {
-		return n.tag != "" && n.attrs["data-testid"] == id
-	})
-	if n == nil {
-		return nil
-	}
-	return &Element{screen: s, node: n}
-}
+func (s *Screen) QueryByTestID(id string) *Element { return query(s, s.container, byTestID(id)) }
+
+// AllByTestID returns all elements with data-testid="<id>" in document order,
+// e.g. the rows of a list that share one test id.
+func (s *Screen) AllByTestID(id string) []*Element { return queryAll(s, s.container, byTestID(id)) }
 
 // ByTag finds the first element matching tag. Panics if not found.
-func (s *Screen) ByTag(tag string) *Element {
-	tag = strings.ToLower(tag)
-	n := findFirst(s.container, func(n *memNode) bool {
-		return n.tag == tag
-	})
-	if n == nil {
-		panic(fmt.Sprintf("uitest: no <%s> element in %s", tag, s.HTML()))
-	}
-	return &Element{screen: s, node: n}
-}
+func (s *Screen) ByTag(tag string) *Element { return mustFind(s, s.container, byTag(tag)) }
 
 // AllByTag returns all elements matching tag in document order.
-func (s *Screen) AllByTag(tag string) []*Element {
-	tag = strings.ToLower(tag)
-	var out []*Element
-	findAll(s.container, func(n *memNode) bool { return n.tag == tag }, &out, s)
-	return out
-}
+func (s *Screen) AllByTag(tag string) []*Element { return queryAll(s, s.container, byTag(tag)) }
 
 // ByText finds the first element whose text content contains substr. Panics if not found.
-func (s *Screen) ByText(substr string) *Element {
-	n := findFirst(s.container, func(n *memNode) bool {
+func (s *Screen) ByText(substr string) *Element { return mustFind(s, s.container, byText(substr)) }
+
+// ByTestID finds the first descendant of e with data-testid="<id>". Panics if
+// not found. Scoped queries help when ids repeat, e.g. per-row buttons:
+//
+//	row := screen.AllByTestID("row")[2]
+//	row.ByTestID("delete").Click()
+func (e *Element) ByTestID(id string) *Element { return mustFind(e.screen, e.node, byTestID(id)) }
+
+// QueryByTestID finds the first descendant of e with data-testid="<id>", or returns nil.
+func (e *Element) QueryByTestID(id string) *Element { return query(e.screen, e.node, byTestID(id)) }
+
+// AllByTestID returns all descendants of e with data-testid="<id>".
+func (e *Element) AllByTestID(id string) []*Element { return queryAll(e.screen, e.node, byTestID(id)) }
+
+// ByTag finds the first descendant of e matching tag. Panics if not found.
+func (e *Element) ByTag(tag string) *Element { return mustFind(e.screen, e.node, byTag(tag)) }
+
+// AllByTag returns all descendants of e matching tag.
+func (e *Element) AllByTag(tag string) []*Element { return queryAll(e.screen, e.node, byTag(tag)) }
+
+// ByText finds the first descendant of e whose text contains substr. Panics if not found.
+func (e *Element) ByText(substr string) *Element { return mustFind(e.screen, e.node, byText(substr)) }
+
+// matcher pairs a predicate with a description used in "not found" panics.
+type matcher struct {
+	desc string
+	pred func(*memNode) bool
+}
+
+func byTestID(id string) matcher {
+	return matcher{fmt.Sprintf("element with data-testid=%q", id), func(n *memNode) bool {
+		return n.tag != "" && n.attrs["data-testid"] == id
+	}}
+}
+
+func byTag(tag string) matcher {
+	tag = strings.ToLower(tag)
+	return matcher{fmt.Sprintf("<%s> element", tag), func(n *memNode) bool { return n.tag == tag }}
+}
+
+func byText(substr string) matcher {
+	return matcher{fmt.Sprintf("element containing %q", substr), func(n *memNode) bool {
 		if n.tag == "" {
 			return false
 		}
 		var b strings.Builder
 		n.textContent(&b)
 		return strings.Contains(b.String(), substr)
-	})
-	if n == nil {
-		panic(fmt.Sprintf("uitest: no element containing %q in %s", substr, s.HTML()))
+	}}
+}
+
+func query(s *Screen, root *memNode, m matcher) *Element {
+	if n := findFirst(root, m.pred); n != nil {
+		return &Element{screen: s, node: n}
 	}
-	return &Element{screen: s, node: n}
+	return nil
+}
+
+func mustFind(s *Screen, root *memNode, m matcher) *Element {
+	el := query(s, root, m)
+	if el == nil {
+		var b strings.Builder
+		for _, ch := range root.children {
+			ch.outerHTML(&b)
+		}
+		panic(fmt.Sprintf("uitest: no %s in %s", m.desc, b.String()))
+	}
+	return el
+}
+
+func queryAll(s *Screen, root *memNode, m matcher) []*Element {
+	var out []*Element
+	findAll(root, m.pred, &out, s)
+	return out
 }
 
 // Element represents a queried DOM element inside a test Screen.
@@ -191,6 +241,18 @@ func (e *Element) Check(checked bool) {
 // Submit dispatches a "submit" event to a form element.
 func (e *Element) Submit() {
 	e.dispatch("submit", ui.NewEvent("submit", "", false, "", func() {}, nil))
+}
+
+// Dispatch fires evt at the element's listeners for evt.Type, for events
+// without a dedicated helper or to set modifiers and pointer coordinates:
+//
+//	el.Dispatch(ui.Event{Type: "keydown", Key: "k", MetaKey: true})
+//	el.Dispatch(ui.Event{Type: "mousemove", OffsetX: 40, OffsetY: 12})
+//
+// PreventDefault and StopPropagation are no-ops on such events. Like the other
+// helpers, Dispatch does not bubble.
+func (e *Element) Dispatch(evt ui.Event) {
+	e.dispatch(evt.Type, evt)
 }
 
 // KeyDown dispatches a "keydown" event with the given key name.

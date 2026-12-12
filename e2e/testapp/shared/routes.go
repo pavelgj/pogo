@@ -91,7 +91,7 @@ var (
 
 var Routes = app.Routes(
 	HomeRoute, FormsRoute, BoundaryRoute, ItemRoute, BoomRoute,
-	LoginRoute, AccountRoute, LabRoute, InteropRoute, AboutRoute,
+	LoginRoute, AccountRoute, LabRoute, InteropRoute, AboutRoute, LiveRoute,
 )
 
 type LoginReq struct {

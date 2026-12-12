@@ -21,18 +21,37 @@
 - `c.UseEffect(func() func(), deps...)` (empty deps = run once on mount)
 - `c.UseEffectAlways(func() func())`
 - `c.UseContext(ctx)` -> `T`
+- `c.UseInterval(d, fn)`: calls `fn` every `d` while mounted; `d <= 0` pauses, changing `d` restarts. `c.UseTimeout(d, fn, deps...)`: calls `fn` once, `d` after mount and after each deps change (a debounce). Both always call the latest `fn`, so closures over current state are fine, and both stop on unmount. They run on a timer goroutine; setters are safe there.
+- Hooks must run during render. Calling any hook from an effect, cleanup, event handler or goroutine panics with a message saying so.
+- Deps compare with `==` when comparable; slices and maps are deep-compared on every render. For large ones, pass a version number you bump on change instead.
+
+```go
+c.UseInterval(time.Second, func() { setNow(time.Now()) })
+c.UseTimeout(250*time.Millisecond, func() { setQuery(draft) }, draft) // search after typing stops
+```
 
 ### Elements & Attributes
-- HTML: `El(tag, items...)`, `Div`, `Span`, `P`, `H1`-`H4`, `A`, `Button`, `Input`, `TextArea`, `Label`, `Form`, `Ul`, `Ol`, `Li`, `Nav`, `Header`, `Main`, `Footer`, `Section`, `Article`, `Code`, `Pre`, `Strong`, `Em`, `Small`, `Hr`, `Br`, `Img`, `Table`, `Thead`, `Tbody`, `Tr`, `Th`, `Td`, `Select`, `Option`; document-level (for `ServerConfig.Document`): `Html`, `Head`, `Body`, `Meta`, `Link`, `Script`
-- SVG (`SVGNamespace`): `ElNS(ns, tag, items...)`, `Svg`, `G`, `Path`, `Circle`, `Rect`, `Line`, `Polyline`, `Polygon` + `ViewBox`, `D`, `Fill`, `Stroke`, `StrokeWidth`, `StrokeLinecap`, `StrokeLinejoin`, `Width`, `Height`, `Cx`, `Cy`, `R`, `X`, `Y`, `Rx`, `Ry`
-- Attributes & props: `Attr(k, v)`, `UnsafeAttr(k, v)`, `BoolAttr(k, on)`, `Class(names...)` (merges multiple calls), `ID`, `Href`, `Src`, `Alt`, `Type`, `Name`, `Placeholder`, `Title`, `Role`, `Style`, `Target`, `Rel`, `Data(k, v)`, `Aria(k, v)`, `Disabled`, `AutoFocus`, `Required`, `Selected`, `Lang`, `Defer`, `Async`, `Value` (controlled), `Checked` (controlled), `UnsafeHTML(raw)`, `AttachRef(domRef)`
+- HTML: `El(tag, items...)`, `Div`, `Span`, `P`, `H1`-`H6`, `A`, `Button`, `Input`, `TextArea`, `Label`, `Form`, `Ul`, `Ol`, `Li`, `Nav`, `Header`, `Main`, `Footer`, `Section`, `Article`, `Aside`, `Code`, `Pre`, `Kbd`, `Time`, `Strong`, `Em`, `Small`, `Hr`, `Br`, `Img`, `Table`, `Thead`, `Tbody`, `Tfoot`, `Caption`, `Tr`, `Th`, `Td`, `Select`, `Option`, `Dialog`, `Details`, `Summary`, `Progress`, `Meter`; document-level (for `ServerConfig.Document`): `Html`, `Head`, `Body`, `Meta`, `Link`, `Script`
+- SVG (`SVGNamespace`): `ElNS(ns, tag, items...)`, `Svg`, `G`, `Path`, `Circle`, `Rect`, `Line`, `Polyline`, `Polygon` + `ViewBox`, `D`, `Fill`, `Stroke`, `StrokeWidth`, `StrokeLinecap`, `StrokeLinejoin`, `Width`, `Height`, `Cx`, `Cy`, `R`, `X`, `Y`, `Rx`, `Ry`, plus `Defs`, `SvgText`, `X1`, `Y1`, `X2`, `Y2`, `Points`, `Transform`, `VectorEffect`, `PathLength`, `StrokeDasharray`, `PreserveAspectRatio`, `TextAnchor`
+- Attributes & props: `Attr(k, v)`, `UnsafeAttr(k, v)`, `BoolAttr(k, on)`, `Class(names...)` (merges multiple calls), `ID`, `Href`, `Src`, `Alt`, `Type`, `Name`, `Placeholder`, `Title`, `Role`, `Style`, `Target`, `Rel`, `Data(k, v)`, `Aria(k, v)`, `Disabled`, `AutoFocus` (also focuses elements mounted later on the client, e.g. a dialog's input), `Required`, `Selected`, `Lang`, `Defer`, `Async`, `Open`, `HtmlFor`, `AutoComplete`, `Spellcheck(bool)`, `TabIndex(int)`, `ColSpan(int)`, `RowSpan(int)`, `DateTime`, `Min`/`Max`/`Step` (strings, since inputs also take dates), `Value` (controlled), `Checked` (controlled), `UnsafeHTML(raw)`, `AttachRef(domRef)`
 - Name and URL safety: `El`/`ElNS`/`Attr`/`BoolAttr` (and `Data`/`Aria` keys) panic on names that aren't plain ASCII tag/attribute names, and `Attr`/`BoolAttr` panic on any `on*` name (inline JS handlers); use `ui.On(event, fn)` / `ui.OnClick` instead. `Href`, `Src` and `Attr` on `href`/`src`/`action`/`formaction`/`xlink:href`/`data` (`<object data>`) replace `javascript:`, `vbscript:` and non-media `data:` URLs with `ui.BlockedURL` (`data:image/png` etc. still work). `Attr("srcdoc", ...)` panics, since an iframe's `srcdoc` is raw HTML running with the page's origin.
 - `UnsafeAttr(k, v)`: escape hatch for trusted values. It still validates the name syntax but skips the `on*`/`srcdoc` checks and URL sanitizing, e.g. `ui.El("iframe", ui.UnsafeAttr("srcdoc", trustedHTML), ui.Attr("sandbox", ""))`. Never pass user input.
 
 ### Events
 - `On(eventName, func(ui.Event))` (works for custom Web Component events too)
-- `OnClick(func())`, `OnClickEvent(func(ui.Event))`, `OnInput(func(string))`, `OnChange(func(string))`, `OnCheck(func(bool))`, `OnSubmit(func())` (auto-calls `PreventDefault()`), `OnSubmitEvent(func(ui.Event))`, `OnKeyDown(func(string))`, `OnKeyUp(func(string))`, `OnFocus(func())`, `OnBlur(func())`, `OnMouseEnter(func())`, `OnMouseLeave(func())`
-- `ui.Event` fields: `Type`, `Value`, `Checked`, `Key`, `Button`, `CtrlKey`, `MetaKey`, `ShiftKey`, `AltKey`; methods: `PreventDefault()`, `StopPropagation()`, `HasModifier()`
+- `OnClick(func())`, `OnClickEvent(func(ui.Event))`, `OnInput(func(string))`, `OnChange(func(string))`, `OnCheck(func(bool))`, `OnSubmit(func())` (auto-calls `PreventDefault()`), `OnSubmitEvent(func(ui.Event))`, `OnKeyDown(func(string))`, `OnKeyDownEvent(func(ui.Event))` (modifiers, `PreventDefault`), `OnKeyUp(func(string))`, `OnFocus(func())`, `OnBlur(func())`, `OnMouseEnter(func())`, `OnMouseLeave(func())`
+- `ui.Event` fields: `Type`, `Value`, `Checked`, `Key`, `Button`, `CtrlKey`, `MetaKey`, `ShiftKey`, `AltKey`, `ClientX`/`ClientY` (viewport), `OffsetX`/`OffsetY` (relative to the innermost element under the pointer, which may be a child of the one with the handler); methods: `PreventDefault()`, `StopPropagation()`, `HasModifier()`
+
+```go
+ui.Div(ui.TabIndex(-1), ui.OnKeyDownEvent(func(e ui.Event) {
+	if e.Key == "k" && (e.CtrlKey || e.MetaKey) {
+		e.PreventDefault()
+		setPaletteOpen(true)
+	}
+}), ...)
+```
+
+- Hydration patches attributes that differ between the SSR markup and the first client render (and removes extra ones), so markup that depends on client-only state still ends up correct. Under `pogo dev` each mismatch logs a console warning; fix them, since text and structure mismatches are not patched.
 
 ## `github.com/pavelgj/pogo/app`
 
@@ -49,12 +68,18 @@ client.Register(shared.Routes...)
 - Client safety net for routes the server serves but the client lacks: a console error (plus the overlay under `pogo dev`, which also diffs the full route lists on load), no hydration on that page (SSR markup stays intact), and a full page load instead of SPA navigation. SSR error pages carry `Status`/`Error` in the payload, so the client hydrates the same error view.
 - `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`). `Meta` keys prefixed `og:`, `article:`, `profile:`, `fb:` render as `<meta property=...>`, others as `<meta name=...>`; client navigation replaces them.
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
-- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. `Navigate`/`Replace` accept same-origin paths (`"/todos?f=1"`) or a query on the current path (`"?f=1"`); other URLs are ignored with a console error. Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
+- `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. `Navigate`/`Replace` (`func(url string, opts ...app.NavOption)`) accept same-origin paths (`"/todos?f=1"`) or a query on the current path (`"?f=1"`, or `""` for none); other URLs are ignored with a console error. `Query` is an `app.Query` (`map[string][]string`) with `.Get(k)`, `.With(k, vals...)` (no vals removes `k`), `.Without(keys...)` and `.String()` (`"?a=1&b=2"` with sorted keys, `""` when empty); `With`/`Without` return copies. Pass `app.Shallow()` to change only the query without running the loader (Props stay; falls back to a normal navigation if the path differs):
+
+```go
+router.Replace(router.Query.With("sort", "cpu").Without("page").String(), app.Shallow())
+```
+
+ Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
 
 ```go
 var went string
 screen := uitest.Mount(app.RouterContext.Provide(
-	app.RouterState{Path: "/login", Navigate: func(u string) { went = u }},
+	app.RouterState{Path: "/login", Navigate: func(u string, _ ...app.NavOption) { went = u }},
 	ui.C(LoginPage, LoginProps{}),
 ))
 ```
@@ -127,13 +152,21 @@ srv.Use(func(next http.Handler) http.Handler {
 
 - `rpc.Define[Req, Resp](method, path)` -> `Endpoint[Req, Resp]`. `method` must be `GET`, `POST`, `PUT`, `PATCH` or `DELETE` (panics otherwise). GET endpoints skip the JSON Content-Type check and cross-origin protection, so they must not have side effects.
 - `ep.Call(ctx, req)` -> `(Resp, error)`
-- `rpc.UseMutation(c, ep)` -> `*Mutation[Req, Resp]` (`.Pending`, `.Err`, `.Run(req, onSuccess)`)
+- `rpc.UseMutation(c, ep)` -> `*Mutation[Req, Resp]` (`.Pending`, `.Err`, `.Run(req, onSuccess)`, `.Cancel()`). Unmounting cancels calls in flight and skips their `onSuccess`.
+- `rpc.UseQuery(c, ep, req, opts...)` -> `*Query[Resp]` (`.Data`, `.Err`, `.Loading`, `.Fetching`, `.Refetch()`): fetches on mount and whenever `req` changes (compared like deps), keeping the previous `Data` while the new one loads. A newer fetch cancels the older one, so out-of-order responses never land. `rpc.QueryOptions[Resp]{Initial: &loaderData, Interval: 2 * time.Second}`: `Initial` seeds `Data` and skips the first fetch; `Interval` polls, pausing while the tab is hidden.
+
+```go
+procs := rpc.UseQuery(c, shared.ProcessesRPC, shared.ProcessFilter{Sort: sort},
+	rpc.QueryOptions[shared.ProcessList]{Initial: &props.Procs, Interval: 2 * time.Second})
+```
+
+- GET endpoints send the request as `?q=<url-encoded JSON>` (`curl 'localhost:3000/api/search?q=%7B%22term%22%3A%22go%22%7D'`). Non-GET endpoints need `Content-Type: application/json`, so a bare `curl -d '{...}'` gets a 415; add `-H 'Content-Type: application/json'`.
 - `rpc.StatusError(status, msg)` / `*rpc.HTTPError` (`Status`, `Message`)
 - `rpc.ResponseWriter(ctx)`, `rpc.SetCookie(ctx, cookie)`, `rpc.SetHeader(ctx, k, v)`
 - `rpc.SetHeaderProvider(func() map[string]string)` (attaches custom headers on both RPC and `/_pogo/data` calls)
 - `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
 - RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
-- `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
+- `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` and `UseQuery` fetches synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`) that rejects payloads nested deeper than 1000 levels (64 under TinyGo, whose fixed 64KB stacks would otherwise overflow).
 
 ## `github.com/pavelgj/pogo/jsi`
@@ -153,9 +186,18 @@ Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` o
 
 ## `github.com/pavelgj/pogo/uitest`
 
-- `uitest.Mount(node)` / `uitest.Hydrate(node)` -> `*Screen`
-- `*Screen`: `.Update(node)`, `.Unmount()`, `.Flush()`, `.Text()`, `.HTML()`, `.ByTestID(id)`, `.QueryByTestID(id)`, `.ByTag(tag)`, `.AllByTag(tag)`, `.ByText(substr)`
-- `*Element`: `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`
+- `uitest.Mount(node, opts...)` / `uitest.Hydrate(node, opts...)` -> `*Screen`. `uitest.HydrateHTML(ssrHTML, node, opts...)` hydrates against given markup (e.g. SSR rendered with different data) and `.HydrationMismatches()` lists the attributes hydration had to patch.
+- `*Screen`: `.Update(node)`, `.Unmount()`, `.Flush()`, `.Text()`, `.HTML()`, `.ByTestID(id)`, `.QueryByTestID(id)`, `.AllByTestID(id)`, `.ByTag(tag)`, `.AllByTag(tag)`, `.ByText(substr)`
+- `*Element`: the same queries scoped to its subtree (`row.ByTestID("delete")`), `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`, `.Dispatch(ui.Event{...})` (any event by `Type`, no bubbling)
+- Fake clock for `UseInterval`, `UseTimeout` and `UseQuery` polling: `uitest.NewClock()`, `uitest.WithClock(clock)`, `clock.Advance(d)` (fires due timers in order, synchronously), `clock.Pending()`.
+
+```go
+clock := uitest.NewClock()
+screen := uitest.Mount(ui.C(Counter, 0), uitest.WithClock(clock))
+screen.ByTestID("auto").Click()
+clock.Advance(3 * time.Second) // three ticks, no sleeping
+screen.ByTestID("row-2").Dispatch(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})
+```
 - SSR of `ui.TextArea(ui.Value(v))` and `ui.Select(ui.Value(v), ...)` renders the textarea content and the `selected` option, so hydrated screens see the same values.
 
 ## CLI Config (`pogo.json` & Environment Variables)
@@ -176,7 +218,7 @@ Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` o
 }
 ```
 
-`addr` is the `pogo dev` listen address (also `--addr`). It defaults to loopback, and a bare `:3000` binds loopback too; on loopback the dev server also rejects requests whose `Host` isn't `localhost`/`127.0.0.1`/`[::1]` (DNS rebinding). Use `0.0.0.0:3000` to test from another device. The production server ignores it and listens on `ServerConfig.Addr` (default `POGO_ADDR` or `:3000`).
+`addr` is the `pogo dev` listen address (also `--addr`). It defaults to loopback, and a bare `:3000` binds loopback too; on loopback the dev server also rejects requests whose `Host` isn't `localhost`/`127.0.0.1`/`[::1]` (DNS rebinding). Use `0.0.0.0:3000` to test from another device. The production server ignores it and listens on `ServerConfig.Addr` (default `POGO_ADDR` or `:3000`, all interfaces), logging the address it bound.
 
 `beforeBuild` runs shell commands (`sh -c`, `cmd /C` on Windows) in order from the project dir at the start of `pogo build`, before `public/` is hashed; any failure aborts the build. `devProcesses` are long-running commands started with `pogo dev` (output prefixed with the command name) and stopped with it, including child processes. Anything they write to watched files (`.css`, `.js`, `.html`, `.svg`, `.go`) triggers a reload; when only `.css` files changed, `pogo dev` re-fetches the page's same-origin stylesheets in place instead, keeping component state.
 

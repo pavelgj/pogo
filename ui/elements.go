@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -75,6 +76,18 @@ func Th(items ...Item) Node       { return El("th", items...) }
 func Td(items ...Item) Node       { return El("td", items...) }
 func Select(items ...Item) Node   { return El("select", items...) }
 func Option(items ...Item) Node   { return El("option", items...) }
+func H5(items ...Item) Node       { return El("h5", items...) }
+func H6(items ...Item) Node       { return El("h6", items...) }
+func Aside(items ...Item) Node    { return El("aside", items...) }
+func Kbd(items ...Item) Node      { return El("kbd", items...) }
+func Time(items ...Item) Node     { return El("time", items...) }
+func Dialog(items ...Item) Node   { return El("dialog", items...) }
+func Details(items ...Item) Node  { return El("details", items...) }
+func Summary(items ...Item) Node  { return El("summary", items...) }
+func Progress(items ...Item) Node { return El("progress", items...) }
+func Meter(items ...Item) Node    { return El("meter", items...) }
+func Tfoot(items ...Item) Node    { return El("tfoot", items...) }
+func Caption(items ...Item) Node  { return El("caption", items...) }
 
 // Document-level elements, mainly for app.ServerConfig.Document. They render on
 // the server only; the client never mounts outside #app. Browsers don't unescape
@@ -185,6 +198,20 @@ func Selected(on bool) Item      { return boolAttr("selected", on) }
 func Lang(l string) Item         { return attr("lang", l) }
 func Defer(on bool) Item         { return boolAttr("defer", on) }
 func Async(on bool) Item         { return boolAttr("async", on) }
+func Open(on bool) Item          { return boolAttr("open", on) }
+func HtmlFor(id string) Item     { return attr("for", id) }
+func AutoComplete(v string) Item { return attr("autocomplete", v) }
+func Spellcheck(on bool) Item    { return attr("spellcheck", strconv.FormatBool(on)) }
+func TabIndex(i int) Item        { return attr("tabindex", strconv.Itoa(i)) }
+func ColSpan(n int) Item         { return attr("colspan", strconv.Itoa(n)) }
+func RowSpan(n int) Item         { return attr("rowspan", strconv.Itoa(n)) }
+func DateTime(v string) Item     { return attr("datetime", v) }
+
+// Min, Max and Step take strings because inputs also accept dates and times
+// (e.g. Min("2026-01-01")); use strconv or fmt for numbers.
+func Min(v string) Item  { return attr("min", v) }
+func Max(v string) Item  { return attr("max", v) }
+func Step(v string) Item { return attr("step", v) }
 
 // Value sets both the HTML attribute (for SSR) and the live DOM property (for controlled inputs).
 func Value(v string) Item {

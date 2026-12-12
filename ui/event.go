@@ -12,6 +12,13 @@ type Event struct {
 	ShiftKey bool
 	AltKey   bool
 
+	// Pointer coordinates for mouse and pointer events (zero otherwise).
+	// Client is relative to the viewport. Offset is relative to the padding
+	// edge of the event's target, which is the innermost element under the
+	// pointer, not necessarily the element the handler is attached to.
+	ClientX, ClientY float64
+	OffsetX, OffsetY float64
+
 	preventDefault  func()
 	stopPropagation func()
 }
@@ -95,6 +102,12 @@ func OnSubmitEvent(fn func(Event)) Item {
 // OnKeyDown attaches a keydown handler receiving the pressed key name (e.g. "Enter", "Escape").
 func OnKeyDown(fn func(key string)) Item {
 	return On("keydown", func(e Event) { fn(e.Key) })
+}
+
+// OnKeyDownEvent attaches a keydown handler that receives the Event, for
+// handlers that need modifiers or PreventDefault (e.g. Cmd+K shortcuts).
+func OnKeyDownEvent(fn func(Event)) Item {
+	return On("keydown", fn)
 }
 
 // OnKeyUp attaches a keyup handler receiving the released key name.

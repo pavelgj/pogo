@@ -29,11 +29,16 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 	opts.Set("method", method)
 	opts.Set("headers", headers)
 	opts.Set("credentials", "same-origin")
-	if method != "GET" && method != "HEAD" && len(payload) > 0 {
-		opts.Set("body", string(payload))
+	target, body := requestTarget(method, path, payload)
+	if len(body) > 0 {
+		opts.Set("body", string(body))
 	}
+	// Aborting on ctx cancellation stops the request on the wire, so the server
+	// sees a closed connection (and a cancelled r.Context()) instead of working on.
+	abort := js.Global().Get("AbortController").New()
+	opts.Set("signal", abort.Get("signal"))
 
-	promise := js.Global().Call("fetch", path, opts)
+	promise := js.Global().Call("fetch", target, opts)
 
 	var onResp, onRespErr, onText, onTextErr js.Func
 	var textBound bool
@@ -71,7 +76,8 @@ func doJSONRequest(ctx context.Context, method, path string, payload []byte) (in
 
 	select {
 	case <-ctx.Done():
-		// Release callbacks once promise settles or leak-safe defer? Wait for settlement in background.
+		// abort() rejects the pending promise, which feeds ch; release the callbacks then.
+		abort.Call("abort")
 		go func() {
 			<-ch
 			releaseAll()

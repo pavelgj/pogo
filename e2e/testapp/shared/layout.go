@@ -37,6 +37,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 				nav("nav-lab", "/lab", "Lab"),
 				nav("nav-interop", "/interop", "Interop"),
 				nav("nav-about", "/about", "About"),
+				nav("nav-live", "/live", "Live"),
 			),
 			ui.Span(ui.Data("testid", "auth-status"), ui.Text(auth)),
 			ui.If(session.User != "", ui.Button(ui.Data("testid", "logout"), ui.OnClick(func() {

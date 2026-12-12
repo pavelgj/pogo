@@ -61,3 +61,19 @@ func TestHiddenPublicPathBackslash(t *testing.T) {
 		t.Error(".well-known should stay visible")
 	}
 }
+
+func TestAllInterfaces(t *testing.T) {
+	for addr, want := range map[string]bool{
+		":3000":          true,
+		"0.0.0.0:3000":   true,
+		"[::]:3000":      true,
+		"127.0.0.1:3000": false,
+		"localhost:3000": false,
+		"[::1]:3000":     false,
+		"bad":            false,
+	} {
+		if got := allInterfaces(addr); got != want {
+			t.Errorf("allInterfaces(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}

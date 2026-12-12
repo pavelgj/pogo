@@ -141,6 +141,15 @@ func (e *Element) setProp(name string, value any) {
 	e.props = append(e.props, propKV{name: name, value: value})
 }
 
+func (e *Element) hasProp(name string) bool {
+	for _, p := range e.props {
+		if p.name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Element) setEvent(name string, fn func(Event)) {
 	if fn == nil {
 		return

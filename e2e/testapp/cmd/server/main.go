@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/pavelgj/pogo/app"
 	"github.com/pavelgj/pogo/e2e/testapp/shared"
@@ -114,6 +115,22 @@ func main() {
 			Large:    shared.LargeInt,
 			Secret:   "server-only",
 		}}, nil
+	})
+	// /live: loaderRuns shows whether a navigation ran the loader, statsSeq counts
+	// RPC calls so polling is observable.
+	var loaderRuns, statsSeq atomic.Int64
+	srv.HandleRoute(shared.LiveRoute, func(ctx context.Context, r *http.Request) (shared.LiveProps, error) {
+		sort := r.URL.Query().Get("sort")
+		if sort == "" {
+			sort = "name"
+		}
+		return shared.LiveProps{
+			Stats:      shared.Stats{Sort: sort, Seq: int(statsSeq.Add(1))},
+			LoaderRuns: int(loaderRuns.Add(1)),
+		}, nil
+	})
+	srv.HandleRPC(shared.StatsRPC, func(ctx context.Context, req shared.StatsReq) (shared.Stats, error) {
+		return shared.Stats{Sort: req.Sort, Seq: int(statsSeq.Add(1))}, nil
 	})
 	srv.HandleRoute(shared.FormsRoute, nil)
 	srv.HandleRoute(shared.BoundaryRoute, nil)

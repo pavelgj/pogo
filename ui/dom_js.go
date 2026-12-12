@@ -74,6 +74,29 @@ func (h *BrowserHost) CreateText(text string) HostNode {
 	return h.doc.Call("createTextNode", text)
 }
 
+// Attrs reads an element's attributes (HostHydrator).
+func (h *BrowserHost) Attrs(node HostNode) map[string]string {
+	list := node.(js.Value).Get("attributes")
+	n := list.Length()
+	out := make(map[string]string, n)
+	for i := 0; i < n; i++ {
+		a := list.Index(i)
+		out[a.Get("name").String()] = a.Get("value").String()
+	}
+	return out
+}
+
+// HydrationMismatch logs patched SSR/client differences, only under `pogo dev`
+// (detected by its live-reload script) so production consoles stay quiet.
+func (h *BrowserHost) HydrationMismatch(msg string) {
+	if js.Global().Get("__pogoDevError").Type() != js.TypeFunction {
+		return
+	}
+	if c := js.Global().Get("console"); c.Truthy() {
+		c.Call("warn", msg)
+	}
+}
+
 func (h *BrowserHost) SetAttr(node HostNode, name, value string) {
 	node.(js.Value).Call("setAttribute", name, value)
 }
@@ -226,6 +249,14 @@ func wrapJSEvent(event string, jsEvt js.Value, stopped *bool) Event {
 	evt.MetaKey = metaKey
 	evt.ShiftKey = shiftKey
 	evt.AltKey = altKey
+	if !jsEvt.IsUndefined() && !jsEvt.IsNull() {
+		if x := jsEvt.Get("clientX"); x.Type() == js.TypeNumber {
+			evt.ClientX = x.Float()
+			evt.ClientY = jsEvt.Get("clientY").Float()
+			evt.OffsetX = jsEvt.Get("offsetX").Float()
+			evt.OffsetY = jsEvt.Get("offsetY").Float()
+		}
+	}
 	return evt
 }
 

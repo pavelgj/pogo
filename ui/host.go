@@ -37,3 +37,13 @@ type HostActions interface {
 	Blur(node HostNode)
 	ScrollIntoView(node HostNode)
 }
+
+// HostHydrator is optionally implemented by Host drivers so hydration can patch
+// SSR attributes that differ from the client render and report each mismatch.
+// Without it, hydration re-applies every client attribute and reports nothing.
+type HostHydrator interface {
+	// Attrs returns the attributes currently set on an element.
+	Attrs(node HostNode) map[string]string
+	// HydrationMismatch receives a description of a difference hydration patched.
+	HydrationMismatch(msg string)
+}

@@ -35,11 +35,12 @@ optional locally; tests that need them are skipped or narrowed with a log line.
 | `harness/` | Building and starting apps, `pogo dev`, the browser `Page` helpers |
 | `testapp/` | Fixture app exercising most framework features in one place |
 | `app_test.go` | Prod build: assets and caching, document, state, forms, error boundaries, navigation, wire |
+| `live_test.go` | Polled GET `UseQuery`, shallow query updates, keyboard shortcut with autofocus, pointer offsets, hydration attribute patching |
 | `auth_test.go` | Cookie session via middleware, loader redirects, app data, client headers |
 | `jsi_test.go` | JS interop: a wrapped global library, ES modules, JS exceptions as errors, SRI on shared script tags, Chart.js from a CDN |
 | `examples_test.go` | Smoke tests for `examples/demo`, `examples/chartjs` and `examples/tailwind` |
 | `cli_test.go` | `pogo new`, `check`, `build` failures, embed, public filtering, CLI hardening |
-| `dev_test.go` | `pogo dev`: CSS hot swap that keeps WASM state, reloads, build error page, devProcesses |
+| `dev_test.go` | `pogo dev`: CSS hot swap that keeps WASM state, reloads, build error page, repeated full loads (bfcache), devProcesses |
 | `security_test.go` | Server hardening (RPC, guards, headers) and client navigation sinks |
 
 The testapp is also a compact sample of how the pieces fit together (routes, loaders,

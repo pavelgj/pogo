@@ -116,6 +116,20 @@ func TestDev(t *testing.T) {
 		p.WaitHydrated()
 	})
 
+	t.Run("repeated full page loads", func(t *testing.T) {
+		// Each page holds a live-reload EventSource. Pages parked in the back/forward
+		// cache must release it, or Chrome's 6-connections-per-host limit stalls the
+		// 7th load.
+		for i := range 8 {
+			p.Goto([]string{"/about", "/"}[i%2])
+		}
+		// A page restored from the bfcache reconnects; the next subtest's reload
+		// depends on it.
+		p.Back()
+		p.WaitPath("/about")
+		p.WaitHydrated()
+	})
+
 	t.Run("full reload for other assets", func(t *testing.T) {
 		for _, rel := range []string{"public/logo.svg", "public/vendor/format.mjs"} {
 			p.MustEval(`(window.__guard = "alive")`)

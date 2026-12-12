@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 
+	"github.com/pavelgj/pogo/internal/qs"
 	"github.com/pavelgj/pogo/wire"
 )
 
@@ -89,6 +91,24 @@ func StatusError(status int, msg string) error {
 
 type errorBody struct {
 	Error string `json:"error"`
+}
+
+// requestTarget returns the URL and body to send. GET and HEAD can't carry a
+// body through fetch, so their request travels as JSON in the q query parameter
+// (left out when Req encodes to {} or null, e.g. struct{}).
+func requestTarget(method, path string, payload []byte) (string, []byte) {
+	if method != "GET" && method != "HEAD" {
+		return path, payload
+	}
+	switch string(payload) {
+	case "", "{}", "null":
+		return path, nil
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "q=" + qs.Escape(string(payload)), nil
 }
 
 // Call invokes the RPC endpoint over HTTP (using browser fetch in WASM, or net/http/mocks in native Go).
