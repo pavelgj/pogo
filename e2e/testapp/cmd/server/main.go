@@ -43,12 +43,14 @@ func withSession(next http.Handler) http.Handler {
 }
 
 func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
-	return ui.Html(ui.Lang("en"),
+	// HTMLAttrs and BodyAttrs carry app.UseRootAttr / app.UseBodyAttr values
+	// (the theme), so a custom document must spread them.
+	return ui.Html(ui.Lang("en"), d.HTMLAttrs,
 		ui.Head(d.Head,
 			ui.Link(ui.Rel("icon"), ui.Type("image/svg+xml"), ui.Href(d.Asset("/public/logo.svg"))),
 			ui.Script(ui.UnsafeHTML(`window.__docBoot = "ready";`)),
 		),
-		ui.Body(ui.Class("testapp-body"), d.App, d.Scripts),
+		ui.Body(ui.Class("testapp-body"), d.BodyAttrs, d.App, d.Scripts),
 	)
 }
 
@@ -69,6 +71,12 @@ func main() {
 	})
 	srv.HandleAppData(shared.FlagsData, func(ctx context.Context, r *http.Request) (shared.Flags, error) {
 		return shared.Flags{Beta: true}, nil
+	})
+	srv.HandleAppData(shared.PrefsData, func(ctx context.Context, r *http.Request) (shared.Prefs, error) {
+		if c, err := r.Cookie(shared.PrefsCookie); err == nil && c.Value == "light" {
+			return shared.Prefs{Theme: "light"}, nil
+		}
+		return shared.Prefs{Theme: "dark"}, nil
 	})
 
 	srv.HandleRoute(shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
@@ -152,6 +160,16 @@ func main() {
 		return shared.LogoutResp{OK: true}, nil
 	})
 	srv.HandleRPC(shared.EchoRPC, func(ctx context.Context, req shared.Payload) (shared.Payload, error) {
+		return req, nil
+	})
+	srv.HandleRPC(shared.SavePrefsRPC, func(ctx context.Context, req shared.Prefs) (shared.Prefs, error) {
+		if req.Theme != "dark" && req.Theme != "light" {
+			return shared.Prefs{}, rpc.StatusError(http.StatusUnprocessableEntity, "theme must be dark or light")
+		}
+		rpc.SetCookie(ctx, &http.Cookie{
+			Name: shared.PrefsCookie, Value: req.Theme, Path: "/",
+			SameSite: http.SameSiteLaxMode,
+		})
 		return req, nil
 	})
 

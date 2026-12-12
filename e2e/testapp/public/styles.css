@@ -24,3 +24,24 @@ body {
   width: 320px;
   height: 80px;
 }
+
+/* <html data-theme> comes from app.UseRootAttr (Layout, and the Lab preview). */
+html[data-theme="dark"] body {
+  background: #1e1f22;
+  color: #e6e6e6;
+}
+
+html[data-theme="light"] body {
+  background: #fff;
+  color: #111;
+}
+
+html[data-theme="sepia"] body {
+  background: #f4ecd8;
+  color: #5b4636;
+}
+
+html[data-theme="contrast"] body {
+  background: #000;
+  color: #ff0;
+}

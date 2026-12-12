@@ -14,6 +14,7 @@ func main() {
 	client.SetErrorView(shared.ErrorPage)
 	client.RegisterAppData(shared.SessionData)
 	client.RegisterAppData(shared.FlagsData)
+	client.RegisterAppData(shared.PrefsData)
 	// Sent with RPCs and client-side route data fetches.
 	rpc.SetHeaderProvider(func() map[string]string {
 		return map[string]string{"X-Client-Token": shared.ClientToken()}

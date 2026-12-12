@@ -125,6 +125,38 @@ srv.HandleAppData(FlagsData, loadFlags)
 client.RegisterAppData(SessionData)
 client.RegisterAppData(FlagsData)
 ```
+
+- `app.UseSetAppData(c, spec)` -> `func(T)`: replaces the value on the client so every `UseAppData` reader re-renders, without a round trip. The client keeps it until the next server payload for the spec (non-shallow navigation, `Reload`, back/forward), which replaces it with the loader's value, so persist on the server too. A navigation already in flight keeps the client value. No-op on the server and in uitest (use `spec.Provide`).
+
+```go
+setPrefs := app.UseSetAppData(c, PrefsData)
+save := rpc.UseMutation(c, SavePrefsRPC)
+save.Run(Prefs{Theme: "light"}, setPrefs) // RPC writes the cookie, setter updates the UI
+```
+
+- Document head and attributes from components (all render in SSR and update on the client; the innermost mounted caller wins, and unmounting restores the next one; `""` means no opinion, so call them unconditionally):
+  - `app.UseRootAttr(c, name, value)` / `app.UseBodyAttr(c, name, value)`: attributes on `<html>` / `<body>`. With no caller left, the page-load value comes back. Removing an attribute isn't supported.
+  - `app.UseTitle(c, title)`: overrides the route title (`DefineRoute`, `Head.Title`).
+  - `app.UseTitleTemplate(c, func(string) string)`: formats every title, including error pages; re-applied after each render of the caller, so it can close over app data. Empty titles stay empty.
+
+```go
+func Layout(c *ui.Ctx, page ui.Node) ui.Node {
+	prefs := app.UseAppData(c, PrefsData)
+	app.UseRootAttr(c, "data-theme", prefs.Theme)
+	app.UseTitleTemplate(c, func(t string) string { return t + " - myapp" })
+	// ...
+}
+
+func EditorPage(c *ui.Ctx, p EditorProps) ui.Node {
+	dirty, _ := c.UseState(false)
+	title := ""
+	if dirty {
+		title = "* " + p.Doc.Name
+	}
+	app.UseTitle(c, title) // "* notes - myapp" while dirty, the route title otherwise
+	// ...
+}
+```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
 - `app.Redirect` locations must be a path (`"/login"`) or an absolute http(s) URL (others fail with a 500). For user-supplied targets use `app.SafeRedirectPath(raw, fallback)`, which returns `raw` only for same-origin paths:
 
@@ -133,17 +165,17 @@ next := app.SafeRedirectPath(r.URL.Query().Get("next"), "/") // rejects //evil, 
 return props, app.Redirect(next)
 ```
 - Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView, Routes, Document, MaxBodyBytes, CrossOriginProtection, DisableCrossOriginProtection})`, `srv.Use(mw)`, `app.IsDataRequest(r)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
-- `ServerConfig.Document func(c *ui.Ctx, d app.DocumentParts) ui.Node` customizes the HTML document: `<html>`/`<body>` attributes and extra `<head>` tags (favicon, fonts, CDN scripts, analytics). It runs server-side only (never hydrated) inside the request's app data and router providers, so `app.UseAppData` works (e.g. a theme class from the session). It must render `d.App` and `d.Scripts` (the response is a 500 otherwise); put `d.Head` (charset, viewport, title, managed meta, `Stylesheets`) in `<head>`. `d.Asset("/public/x")` returns the content-hashed URL in prod. Nil renders the default document.
+- `ServerConfig.Document func(c *ui.Ctx, d app.DocumentParts) ui.Node` customizes the HTML document: `<html>`/`<body>` attributes and extra `<head>` tags (favicon, fonts, CDN scripts, analytics). It runs server-side only (never hydrated) inside the request's app data and router providers, so `app.UseAppData` works (e.g. a theme class from the session). It must render `d.App` and `d.Scripts` (the response is a 500 otherwise); put `d.Head` (charset, viewport, title, managed meta, `Stylesheets`) in `<head>`, and spread `d.HTMLAttrs` / `d.BodyAttrs` (from `UseRootAttr` / `UseBodyAttr`) on `<html>` / `<body>`. `d.Asset("/public/x")` returns the content-hashed URL in prod. Nil renders the default document.
 
 ```go
 Document: func(c *ui.Ctx, d app.DocumentParts) ui.Node {
-	return ui.Html(ui.Lang("en"), ui.Class(app.UseAppData(c, SessionData).Theme),
+	return ui.Html(ui.Lang("en"), d.HTMLAttrs,
 		ui.Head(d.Head,
 			ui.Link(ui.Rel("icon"), ui.Href(d.Asset("/public/favicon.svg"))),
 			ui.Script(ui.Src("https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4")),
 			ui.Script(ui.UnsafeHTML(analyticsJS)), // inline JS: UnsafeHTML, not ui.Text
 		),
-		ui.Body(ui.Class("bg-slate-950"), d.App, d.Scripts),
+		ui.Body(ui.Class("bg-slate-950"), d.BodyAttrs, d.App, d.Scripts),
 	)
 },
 ```

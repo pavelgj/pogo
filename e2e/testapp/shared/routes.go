@@ -21,9 +21,16 @@ type Flags struct {
 	Beta bool `json:"beta"`
 }
 
+// Prefs is client-mutable app data: the server loads it from a cookie, and the
+// theme toggle updates it in place with app.UseSetAppData after saving.
+type Prefs struct {
+	Theme string `json:"theme"` // "dark" or "light"
+}
+
 var (
 	SessionData = app.DefineAppData[Session]("session")
 	FlagsData   = app.DefineAppData[Flags]("flags")
+	PrefsData   = app.DefineAppData[Prefs]("prefs")
 )
 
 type Item struct {
@@ -68,25 +75,26 @@ type LabProps struct {
 	Initial Payload `json:"initial"`
 }
 
+// Route titles are bare; Layout's UseTitleTemplate appends " - testapp".
 var (
-	HomeRoute = app.DefineRoute("/", "Home - testapp", HomePage).
+	HomeRoute = app.DefineRoute("/", "Home", HomePage).
 			WithHead(func(p HomeProps) app.Head {
 			return app.Head{
-				Title:       "Home - testapp",
+				Title:       "Home",
 				Description: "Hello, " + p.Greeting,
 				Meta:        map[string]string{"og:title": "testapp home"},
 			}
 		})
-	FormsRoute    = app.DefineRoute("/forms", "Forms - testapp", FormsPage)
-	BoundaryRoute = app.DefineRoute("/boundary", "Error boundary - testapp", BoundaryPage)
-	ItemRoute     = app.DefineRoute("/items/:id", "Item - testapp", ItemPage).
-			WithHead(func(p ItemProps) app.Head { return app.Head{Title: "Item " + p.ID + " - testapp"} })
-	BoomRoute    = app.DefineRoute("/boom", "Boom - testapp", BoomPage)
-	LoginRoute   = app.DefineRoute("/login", "Sign in - testapp", LoginPage)
-	AccountRoute = app.DefineRoute("/account", "Account - testapp", AccountPage)
-	LabRoute     = app.DefineRoute("/lab", "Lab - testapp", LabPage)
-	InteropRoute = app.DefineRoute("/interop", "Interop - testapp", InteropPage)
-	AboutRoute   = app.DefineRoute("/about", "About - testapp", AboutPage)
+	FormsRoute    = app.DefineRoute("/forms", "Forms", FormsPage)
+	BoundaryRoute = app.DefineRoute("/boundary", "Error boundary", BoundaryPage)
+	ItemRoute     = app.DefineRoute("/items/:id", "Item", ItemPage).
+			WithHead(func(p ItemProps) app.Head { return app.Head{Title: "Item " + p.ID} })
+	BoomRoute    = app.DefineRoute("/boom", "Boom", BoomPage)
+	LoginRoute   = app.DefineRoute("/login", "Sign in", LoginPage)
+	AccountRoute = app.DefineRoute("/account", "Account", AccountPage)
+	LabRoute     = app.DefineRoute("/lab", "Lab", LabPage)
+	InteropRoute = app.DefineRoute("/interop", "Interop", InteropPage)
+	AboutRoute   = app.DefineRoute("/about", "About", AboutPage)
 )
 
 var Routes = app.Routes(
@@ -108,11 +116,16 @@ var (
 	LoginRPC  = rpc.Define[LoginReq, Session]("POST", "/api/login")
 	LogoutRPC = rpc.Define[LogoutReq, LogoutResp]("POST", "/api/logout")
 	EchoRPC   = rpc.Define[Payload, Payload]("POST", "/api/echo")
+	// SavePrefsRPC persists prefs in PrefsCookie and returns what was stored.
+	SavePrefsRPC = rpc.Define[Prefs, Prefs]("POST", "/api/prefs")
 )
 
 // SessionCookie is the session cookie name. The value is the user name; a real app
 // would store an opaque session ID.
 const SessionCookie = "testapp_session"
+
+// PrefsCookie holds Prefs.Theme.
+const PrefsCookie = "testapp_theme"
 
 // clientToken is what the client sends as X-Client-Token (see cmd/client).
 var clientToken = "initial-token"

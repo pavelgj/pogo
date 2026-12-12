@@ -25,6 +25,7 @@ func TestApp(t *testing.T) {
 		t.Run("error view hydrates", func(t *testing.T) { testErrorViewHydrates(t, app) })
 		t.Run("wire", func(t *testing.T) { testWire(t, app) })
 		t.Run("live", func(t *testing.T) { testLive(t, app) })
+		t.Run("head", func(t *testing.T) { testHead(t, app) })
 	})
 }
 
@@ -197,7 +198,7 @@ func testErrorViewHydrates(t *testing.T, app *harness.App) {
 	p := app.Open(t, "/boom")
 	p.WaitText(tid("error-message"), "Internal server error")
 	p.Click(tid("toggle-theme"))
-	p.WaitEval(`document.querySelector('[data-testid=shell]').dataset.theme === "light"`)
+	p.WaitEval(`document.documentElement.dataset.theme === "light"`)
 
 	// A nil loader route works on a cold load too.
 	p.Goto("/about")

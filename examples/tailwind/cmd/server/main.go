@@ -22,12 +22,13 @@ const tailwindTheme = `@theme {
 }`
 
 func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
-	return ui.Html(ui.Lang("en"),
+	return ui.Html(ui.Lang("en"), d.HTMLAttrs,
 		ui.Head(d.Head,
 			ui.Script(ui.Src(tailwindCDN)),
 			ui.El("style", ui.Type("text/tailwindcss"), ui.UnsafeHTML(tailwindTheme)),
 		),
 		ui.Body(ui.Class("min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100"),
+			d.BodyAttrs,
 			d.App,
 			d.Scripts,
 		),

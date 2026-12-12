@@ -30,7 +30,7 @@ type LiveProps struct {
 var (
 	// GET: the request travels as ?q=<json>, so polls are plain cacheable URLs.
 	StatsRPC  = rpc.Define[StatsReq, Stats]("GET", "/api/stats")
-	LiveRoute = app.DefineRoute("/live", "Live - testapp", LivePage)
+	LiveRoute = app.DefineRoute("/live", "Live", LivePage)
 )
 
 const livePollInterval = 200 * time.Millisecond
@@ -61,6 +61,9 @@ func LivePage(c *ui.Ctx, props LiveProps) ui.Node {
 	// what the loader rendered (the server reads the same ?sort).
 	stats := rpc.UseQuery(c, StatsRPC, StatsReq{Sort: sort},
 		rpc.QueryOptions[Stats]{Initial: &props.Stats, Interval: interval})
+	// Overrides the route title while mounted; Layout's template still applies,
+	// and navigating away restores the next route's title.
+	app.UseTitle(c, fmt.Sprintf("Live #%d", stats.Data.Seq))
 
 	sortButton := func(s string) ui.Node {
 		return ui.Button(ui.Data("testid", "sort-"+s),

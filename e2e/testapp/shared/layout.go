@@ -11,8 +11,25 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 	router := app.UseRouter(c)
 	session := app.UseAppData(c, SessionData)
 	flags := app.UseAppData(c, FlagsData)
-	theme, setTheme := c.UseState("dark")
+	prefs := app.UseAppData(c, PrefsData)
+	setPrefs := app.UseSetAppData(c, PrefsData)
+	savePrefs := rpc.UseMutation(c, SavePrefsRPC)
 	logout := rpc.UseMutation(c, LogoutRPC)
+
+	// The theme lives on <html> so it also covers body and anything portaled
+	// outside the shell. SSR renders it too, so there is no flash on reload.
+	app.UseRootAttr(c, "data-theme", prefs.Theme)
+	app.UseTitleTemplate(c, func(title string) string { return title + " - testapp" })
+
+	toggleTheme := func() {
+		next := Prefs{Theme: "light"}
+		if prefs.Theme == "light" {
+			next.Theme = "dark"
+		}
+		// The RPC persists the cookie; setPrefs re-renders every UseAppData reader
+		// with the stored value, no Reload needed.
+		savePrefs.Run(next, setPrefs)
+	}
 
 	nav := func(testID, href, label string) ui.Node {
 		return app.Link(href, ui.Data("testid", testID), ui.IfItem(router.Path == href, ui.Class("active")), ui.Text(label))
@@ -23,7 +40,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 		auth = "user=" + session.User
 	}
 
-	return ui.Div(ui.Class("shell"), ui.Data("theme", theme), ui.Data("testid", "shell"),
+	return ui.Div(ui.Class("shell"), ui.Data("testid", "shell"),
 		ui.Header(
 			ui.Nav(
 				nav("nav-home", "/", "Home"),
@@ -43,13 +60,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 			ui.If(session.User != "", ui.Button(ui.Data("testid", "logout"), ui.OnClick(func() {
 				logout.Run(LogoutReq{}, func(LogoutResp) { router.Navigate("/") })
 			}), ui.Text("Sign out"))),
-			ui.Button(ui.Data("testid", "toggle-theme"), ui.OnClick(func() {
-				if theme == "dark" {
-					setTheme("light")
-				} else {
-					setTheme("dark")
-				}
-			}), ui.Text("Theme")),
+			ui.Button(ui.Data("testid", "toggle-theme"), ui.OnClick(toggleTheme), ui.Text("Theme")),
 			ui.If(router.Loading, ui.Span(ui.Data("testid", "loading"), ui.Text("Loading..."))),
 		),
 		ui.If(flags.Beta, ui.P(ui.Data("testid", "beta"), ui.Text("Beta features on"))),

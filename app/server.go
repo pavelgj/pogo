@@ -758,7 +758,8 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, keyedPage)
 	}
-	provide := providers(wrapAppData, RouterState{
+	hm := &headManager{routeTitle: head.Title}
+	provide := providers(wrapAppData, hm, RouterState{
 		Path:     targetPath,
 		RawQuery: rawQuery,
 		Query:    ParseQuery(rawQuery),
@@ -784,7 +785,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
-	doc, err := s.renderDocument(head, ssrHTML, safeJSON, provide)
+	doc, err := s.renderDocument(hm, head, ssrHTML, safeJSON, provide)
 	if err != nil {
 		http.Error(w, s.internalError(r, err), http.StatusInternalServerError)
 		return
@@ -794,14 +795,14 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(doc)
 }
 
-// providers wraps a node in the request's app data and router context, shared by
-// the page tree and the document.
-func providers(wrapAppData func(ui.Node) ui.Node, state RouterState) func(ui.Node) ui.Node {
+// providers wraps a node in the request's app data, head manager and router
+// context, shared by the page tree and the document.
+func providers(wrapAppData func(ui.Node) ui.Node, hm *headManager, state RouterState) func(ui.Node) ui.Node {
 	return func(n ui.Node) ui.Node {
 		if wrapAppData != nil {
 			n = wrapAppData(n)
 		}
-		return RouterContext.Provide(state, n)
+		return RouterContext.Provide(state, headContext.Provide(hm, n))
 	}
 }
 
@@ -848,19 +849,20 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status 
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, pageNode)
 	}
-	provide := providers(wrapAppData, RouterState{
+	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
+	hm := &headManager{routeTitle: head.Title}
+	provide := providers(wrapAppData, hm, RouterState{
 		Path:     path,
 		RawQuery: rawQuery,
 		Query:    ParseQuery(rawQuery),
 	})
 
-	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
 	// Status/Error let the client hydrate the same error view instead of the route's page.
 	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head, AppData: appDataJSON, Status: status, Error: msg, Routes: s.routePatterns()}
 	dataJSON, _ := json.Marshal(pageData)
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
-	doc, err := s.renderDocument(head, ui.RenderToString(provide(rootContent)), safeJSON, provide)
+	doc, err := s.renderDocument(hm, head, ui.RenderToString(provide(rootContent)), safeJSON, provide)
 	if err != nil {
 		http.Error(w, s.internalError(r, err), http.StatusInternalServerError)
 		return

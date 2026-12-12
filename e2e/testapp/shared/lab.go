@@ -19,7 +19,10 @@ func LabPage(c *ui.Ctx, props LabProps) ui.Node {
 	echo := rpc.UseMutation(c, EchoRPC)
 	echoed, setEchoed := c.UseState("")
 	target, setTarget := c.UseState("")
-
+	// A nested UseRootAttr outranks Layout's while this page is mounted. "" means
+	// no opinion, so the hook runs unconditionally and Layout's theme shows through.
+	preview, setPreview := c.UseState("")
+	app.UseRootAttr(c, "data-theme", preview)
 	runEcho := func() {
 		note := "hi"
 		req := Payload{
@@ -47,6 +50,14 @@ func LabPage(c *ui.Ctx, props LabProps) ui.Node {
 			// Navigate only accepts same-origin paths; anything else is ignored with a
 			// console error, which the security tests rely on.
 			ui.Button(ui.Data("testid", "nav-go"), ui.OnClick(func() { router.Navigate(target) }), ui.Text("Go")),
+		),
+		ui.Div(ui.Class("row"),
+			ui.Label(ui.Text("Preview theme "),
+				ui.Select(ui.Data("testid", "preview-theme"), ui.Value(preview), ui.OnChange(setPreview),
+					ui.Option(ui.Value(""), ui.Text("(saved)")),
+					ui.Option(ui.Value("sepia"), ui.Text("sepia")),
+					ui.Option(ui.Value("contrast"), ui.Text("contrast")),
+				)),
 		),
 	)
 }

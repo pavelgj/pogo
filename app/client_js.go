@@ -37,6 +37,15 @@ type Client struct {
 	loading   bool
 	navErr    int
 	navErrMsg string
+
+	// head applies UseTitle/UseRootAttr/... to the live document; origAttrs holds
+	// each managed attribute's value from before the first write (nil if absent).
+	head      *headManager
+	origAttrs map[headKey]*string
+	// appDataGen counts UseSetAppData calls; appDataSetAt records the count at the
+	// last set per spec, so navigations that started earlier keep the client value.
+	appDataGen   uint64
+	appDataSetAt map[string]uint64
 }
 
 // NewClient creates a browser Client with the shared Layout component.
@@ -160,6 +169,7 @@ func (c *Client) Hydrate(selector string) {
 		return
 	}
 
+	c.head = &headManager{routeTitle: pageTitle(c.current), apply: c.applyHeadKey}
 	root := c.buildTree()
 	rt, err := ui.HydrateBrowser(selector, root)
 	if err != nil {
@@ -222,6 +232,7 @@ func (c *Client) buildTree() ui.Node {
 		d := c.appData[i]
 		rootContent = d.wrap(c.current.AppData[d.name], rootContent)
 	}
+	rootContent = appDataSetterContext.Provide(c.setAppData, headContext.Provide(c.head, rootContent))
 	return RouterContext.Provide(RouterState{
 		Path:     c.current.Path,
 		RawQuery: c.current.RawQuery,
@@ -248,6 +259,40 @@ func formatFullURL(path, rawQuery string) string {
 		return path
 	}
 	return path + "?" + rawQuery
+}
+
+// setAppData backs app.UseSetAppData.
+func (c *Client) setAppData(name string, raw wire.RawMessage) {
+	c.mu.Lock()
+	if c.current.AppData == nil {
+		c.current.AppData = map[string]wire.RawMessage{}
+	}
+	c.current.AppData[name] = raw
+	c.appDataGen++
+	if c.appDataSetAt == nil {
+		c.appDataSetAt = map[string]uint64{}
+	}
+	c.appDataSetAt[name] = c.appDataGen
+	c.mu.Unlock()
+	if c.rt != nil {
+		c.rt.Update(c.buildTree())
+	}
+}
+
+// keepClientAppData copies values set by UseSetAppData after generation gen into
+// appData. A navigation that started before the set may have been loaded before
+// the save it reflects, and would flip the value back. Call with c.mu held.
+func (c *Client) keepClientAppData(gen uint64, appData map[string]wire.RawMessage) map[string]wire.RawMessage {
+	for name, at := range c.appDataSetAt {
+		if at <= gen {
+			continue
+		}
+		if appData == nil {
+			appData = map[string]wire.RawMessage{}
+		}
+		appData[name] = c.current.AppData[name]
+	}
+	return appData
 }
 
 func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
@@ -283,6 +328,7 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 		return
 	}
 	c.loading = true
+	appDataGen := c.appDataGen
 	c.mu.Unlock()
 
 	if c.rt != nil {
@@ -321,14 +367,14 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 			c.current.Params = nil
 			c.current.Props = nil
 			if failed.AppData != nil {
-				c.current.AppData = failed.AppData
+				c.current.AppData = c.keepClientAppData(appDataGen, failed.AppData)
 			}
 			errStatus := c.navErr
 			c.mu.Unlock()
 			// Keep the address bar in sync with the error view, so reload and back/forward
 			// behave like a full page load of the failing URL would.
 			c.updateHistory(mode, fullTarget)
-			applyHead(PageData{Head: Head{Title: errorTitle(errStatus)}})
+			c.applyHead(PageData{Head: Head{Title: errorTitle(errStatus)}})
 			if c.rt != nil {
 				c.rt.Update(c.buildTree())
 			}
@@ -361,6 +407,7 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 		}
 
 		c.mu.Lock()
+		next.AppData = c.keepClientAppData(appDataGen, next.AppData)
 		c.current = next
 		c.loading = false
 		c.navErr = 0
@@ -368,7 +415,7 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 		c.mu.Unlock()
 
 		c.updateHistory(mode, formatFullURL(next.Path, next.RawQuery))
-		applyHead(next)
+		c.applyHead(next)
 		if c.rt != nil {
 			c.rt.Update(c.buildTree())
 		}
@@ -423,16 +470,21 @@ func errorTitle(status int) string {
 	return fmt.Sprintf("%d - Error", status)
 }
 
+// pageTitle is the route title a payload asks for, before UseTitle and templates.
+func pageTitle(pd PageData) string {
+	if pd.Head.Title != "" {
+		return pd.Head.Title
+	}
+	return pd.Title
+}
+
 // applyHead syncs <title> and the pogo-managed <meta> tags with pd. Managed tags from the
 // previous page are removed first, so tags never leak across navigations.
-func applyHead(pd PageData) {
+func (c *Client) applyHead(pd PageData) {
 	doc := js.Global().Get("document")
-	title := pd.Head.Title
-	if title == "" {
-		title = pd.Title
-	}
-	if title != "" {
-		doc.Set("title", title)
+	// An empty route title keeps the previous one, as a full load without <title> would.
+	if title := pageTitle(pd); title != "" {
+		c.head.setRouteTitle(title)
 	}
 	head := doc.Get("head")
 	stale := doc.Call("querySelectorAll", "meta["+headMetaAttr+"]")
@@ -445,6 +497,48 @@ func applyHead(pd PageData) {
 		meta.Call("setAttribute", "content", t.Content)
 		meta.Call("setAttribute", headMetaAttr, "")
 		head.Call("appendChild", meta)
+	}
+}
+
+// applyHeadKey writes one resolved head slot to the live document.
+func (c *Client) applyHeadKey(k headKey) {
+	doc := js.Global().Get("document")
+	switch k.target {
+	case headTitle:
+		if t := c.head.title(); t != "" && doc.Get("title").String() != t {
+			doc.Set("title", t)
+		}
+	case headHTML, headBody:
+		el := doc.Get("documentElement")
+		if k.target == headBody {
+			el = doc.Get("body")
+		}
+		cur := el.Call("getAttribute", k.name)
+		if _, seen := c.origAttrs[k]; !seen {
+			// After SSR this may already be a collected value rather than the
+			// Document's own; it is what the page loaded with either way.
+			var orig *string
+			if !cur.IsNull() {
+				s := cur.String()
+				orig = &s
+			}
+			if c.origAttrs == nil {
+				c.origAttrs = map[headKey]*string{}
+			}
+			c.origAttrs[k] = orig
+		}
+		want := c.origAttrs[k]
+		if e, ok := c.head.top(k); ok {
+			want = &e.value
+		}
+		switch {
+		case want == nil:
+			if !cur.IsNull() {
+				el.Call("removeAttribute", k.name)
+			}
+		case cur.IsNull() || cur.String() != *want:
+			el.Call("setAttribute", k.name, *want)
+		}
 	}
 }
 

@@ -92,12 +92,12 @@ func (s *todoStore) Delete(id string) bool {
 // document customizes the HTML around the app. It is server-only, so it lives here
 // rather than in shared/. d.Asset resolves the content-hashed URL in prod builds.
 func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
-	return ui.Html(ui.Lang("en"),
+	return ui.Html(ui.Lang("en"), d.HTMLAttrs,
 		ui.Head(d.Head,
 			ui.Meta(ui.Name("theme-color"), ui.Attr("content", "#0f1115")),
 			ui.Link(ui.Rel("icon"), ui.Type("image/svg+xml"), ui.Href(d.Asset("/public/favicon.svg"))),
 		),
-		ui.Body(d.App, d.Scripts),
+		ui.Body(d.BodyAttrs, d.App, d.Scripts),
 	)
 }
 
