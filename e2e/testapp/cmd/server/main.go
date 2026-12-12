@@ -6,9 +6,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/pavelgj/pogo/app"
 	"github.com/pavelgj/pogo/e2e/testapp/shared"
@@ -140,6 +142,37 @@ func main() {
 	srv.HandleRPC(shared.StatsRPC, func(ctx context.Context, req shared.StatsReq) (shared.Stats, error) {
 		return shared.Stats{Sort: req.Sort, Seq: int(statsSeq.Add(1))}, nil
 	})
+	// /stream: counts with a delay per chunk. Errors before the first chunk keep
+	// their status; later ones arrive in-band. streamCancelled counts handlers
+	// that saw their client go away.
+	var streamCancelled atomic.Int64
+	srv.HandleStream(shared.CountRPC, func(ctx context.Context, req shared.CountReq, send func(shared.CountChunk) error) (shared.CountResp, error) {
+		if req.N <= 0 {
+			return shared.CountResp{}, rpc.StatusError(http.StatusUnprocessableEntity, "n must be positive")
+		}
+		total := 0
+		for i := 1; i <= req.N; i++ {
+			if i == req.FailAt {
+				return shared.CountResp{}, rpc.StatusError(http.StatusConflict, fmt.Sprintf("failed at %d", i))
+			}
+			select {
+			case <-ctx.Done():
+				streamCancelled.Add(1)
+				return shared.CountResp{}, ctx.Err()
+			case <-time.After(time.Duration(req.DelayMs) * time.Millisecond):
+			}
+			if err := send(shared.CountChunk{N: i}); err != nil {
+				streamCancelled.Add(1)
+				return shared.CountResp{}, err
+			}
+			total += i
+		}
+		return shared.CountResp{Total: total}, nil
+	})
+	srv.HandleRPC(shared.StreamStatusRPC, func(ctx context.Context, _ shared.StreamStatusReq) (shared.StreamStatus, error) {
+		return shared.StreamStatus{Cancelled: int(streamCancelled.Load())}, nil
+	})
+	srv.HandleRoute(shared.StreamRoute, nil)
 	srv.HandleRoute(shared.FormsRoute, nil)
 	srv.HandleRoute(shared.BoundaryRoute, nil)
 	srv.HandleRoute(shared.InteropRoute, nil)

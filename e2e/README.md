@@ -37,6 +37,7 @@ optional locally; tests that need them are skipped or narrowed with a log line.
 | `app_test.go` | Prod build: assets and caching, document, state, forms, error boundaries, navigation, wire |
 | `live_test.go` | Polled GET `UseQuery`, shallow query updates, `UseHotkey` (real key presses, skipped in text fields), native modal `<dialog>` (Escape, focus restore), stick-to-bottom scrolling, `ClientWidth`, pointer offsets, hydration attribute patching
 | `head_test.go` | `UseRootAttr` theme on `<html>` (SSR from a cookie, nested preview override, restore on unmount), `UseSetAppData` after a save RPC, `UseTitle` and `UseTitleTemplate` (route, override and error titles) | |
+| `stream_test.go` | Streaming RPC via `UseStream`: chunks rendered incrementally from a WASM fetch reader, final result, 422 before the first chunk, in-band 409 after it, Stop aborting the server handler |
 | `auth_test.go` | Cookie session via middleware, loader redirects, app data, client headers |
 | `jsi_test.go` | JS interop: a wrapped global library, ES modules, JS exceptions as errors, SRI on shared script tags, Chart.js from a CDN |
 | `examples_test.go` | Smoke tests for `examples/demo`, `examples/chartjs` and `examples/tailwind` |

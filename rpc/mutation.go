@@ -65,6 +65,14 @@ func (f *inflight) done(id int) (live bool, remaining int) {
 	return live, len(f.cancels)
 }
 
+// live reports whether call id is still running and not cancelled.
+func (f *inflight) live(id int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.cancels[id]
+	return ok
+}
+
 func (f *inflight) cancelAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -152,43 +152,60 @@ func HandleWithOptions[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp]
 		// RPC responses are usually per-user; a handler opts into caching with
 		// SetHeader, which runs later and overrides this.
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isJSONContentType(r.Header.Get("Content-Type")) {
-			writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-			return
-		}
 		var req Req
-		if q, ok := r.URL.Query()["q"]; ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			// Endpoint.Call sends GET requests as ?q=<json> (see requestTarget).
-			if status, msg := decodeJSONBody(strings.NewReader(q[0]), &req); status != 0 {
-				writeJSONError(w, status, msg)
-				return
-			}
-		} else if r.Body != nil && r.ContentLength != 0 {
-			body := r.Body
-			if limit > 0 {
-				body = http.MaxBytesReader(w, r.Body, limit)
-			}
-			if status, msg := decodeJSONBody(body, &req); status != 0 {
-				writeJSONError(w, status, msg)
-				return
-			}
+		if !decodeRequest(w, r, limit, &req) {
+			return
 		}
 		resp, err := fn(WithResponseWriter(r.Context(), w), req)
 		if err != nil {
-			status, msg := http.StatusInternalServerError, err.Error()
-			var he *HTTPError
-			if errors.As(err, &he) && he.Status > 0 {
-				status, msg = he.Status, he.Error()
-			} else if !opts.ExposeErrors {
-				log.Printf("pogo: rpc %s %s: %v", r.Method, r.URL.Path, err)
-				msg = "Internal server error"
-			}
+			status, msg := errorStatus(r, err, opts)
 			writeJSONError(w, status, msg)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	})
+}
+
+// decodeRequest reads Req from ?q= (GET/HEAD) or the JSON body, writing the error
+// response and returning false on failure.
+func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, req any) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isJSONContentType(r.Header.Get("Content-Type")) {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	if q, ok := r.URL.Query()["q"]; ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		// Endpoint.Call sends GET requests as ?q=<json> (see requestTarget).
+		if status, msg := decodeJSONBody(strings.NewReader(q[0]), req); status != 0 {
+			writeJSONError(w, status, msg)
+			return false
+		}
+	} else if r.Body != nil && r.ContentLength != 0 {
+		body := r.Body
+		if limit > 0 {
+			body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		if status, msg := decodeJSONBody(body, req); status != 0 {
+			writeJSONError(w, status, msg)
+			return false
+		}
+	}
+	return true
+}
+
+// errorStatus maps a handler error to the status and message sent to the client:
+// *HTTPError as is, anything else a 500 whose text is logged and masked unless
+// opts.ExposeErrors.
+func errorStatus(r *http.Request, err error, opts HandlerOptions) (int, string) {
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status > 0 {
+		return he.Status, he.Error()
+	}
+	if opts.ExposeErrors {
+		return http.StatusInternalServerError, err.Error()
+	}
+	log.Printf("pogo: rpc %s %s: %v", r.Method, r.URL.Path, err)
+	return http.StatusInternalServerError, "Internal server error"
 }
 
 func isJSONContentType(v string) bool {

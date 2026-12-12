@@ -26,6 +26,7 @@ func TestApp(t *testing.T) {
 		t.Run("wire", func(t *testing.T) { testWire(t, app) })
 		t.Run("live", func(t *testing.T) { testLive(t, app) })
 		t.Run("head", func(t *testing.T) { testHead(t, app) })
+		t.Run("stream", func(t *testing.T) { testStream(t, app) })
 	})
 }
 

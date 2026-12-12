@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/pavelgj/pogo/wire"
@@ -41,13 +40,7 @@ func Mock[Req, Resp any](t cleanupT, ep Endpoint[Req, Resp], fn func(context.Con
 		}
 		resp, err := fn(ctx, req)
 		if err != nil {
-			status := 400
-			msg := err.Error()
-			var he *HTTPError
-			if errors.As(err, &he) && he.Status > 0 {
-				status = he.Status
-				msg = he.Error()
-			}
+			status, msg := mockErrorStatus(err)
 			b, _ := wire.Marshal(errorBody{Error: msg})
 			return status, b, nil
 		}

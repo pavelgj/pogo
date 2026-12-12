@@ -149,6 +149,16 @@ func ProcessesPage(c *ui.Ctx, p ProcessesProps) ui.Node {
 }
 ```
 
+Use `rpc.UseStream` when the server produces output incrementally (LLM tokens, progress). Define it with `rpc.DefineStream[Req, Chunk, Resp]`, register with `srv.HandleStream`, and append chunks with a functional update:
+
+```go
+text, updateText := c.UseStateFunc("")
+chat := rpc.UseStream(c, ChatRPC)
+chat.Run(ChatReq{Prompt: prompt}, func(ch ChatChunk) {
+	updateText(func(prev string) string { return prev + ch.Text })
+}, nil) // onDone(ChatResp) runs after the last chunk
+```
+
 Timers are hooks too: `c.UseInterval(d, fn)` (zero pauses) and `c.UseTimeout(d, fn, deps...)` (a debounce). Both call the latest `fn` and stop on unmount. So are global shortcuts: `c.UseHotkey("mod+k", func() { setPaletteOpen(true) })`.
 
 ### 3. Wire Server and WASM Client
@@ -233,7 +243,7 @@ func TestTodosPage(t *testing.T) {
 }
 ```
 
-`rpc.Mock` runs mocked `rpc.UseMutation` and `rpc.UseQuery` calls synchronously so tests stay deterministic without `time.Sleep`. For timers and polling, mount with a fake clock: `clock := uitest.NewClock(); screen := uitest.Mount(node, uitest.WithClock(clock)); clock.Advance(2 * time.Second)`. Queries also work on an element (`screen.ByTestID("row-3").ByTestID("delete")`), and `el.Dispatch(ui.Event{Type: "keydown", Key: "Enter", CtrlKey: true})` sends any event; `screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})` reaches `UseHotkey`/`UseDocumentEvent`. There is no layout engine, so fake sizes with `el.SetLayout(uitest.Layout{...})` and scroll with `el.Scroll(top)`.
+`rpc.Mock` (and `rpc.MockStream` for streams) runs mocked `rpc.UseMutation`, `rpc.UseQuery` and `rpc.UseStream` calls synchronously so tests stay deterministic without `time.Sleep`. For timers and polling, mount with a fake clock: `clock := uitest.NewClock(); screen := uitest.Mount(node, uitest.WithClock(clock)); clock.Advance(2 * time.Second)`. Queries also work on an element (`screen.ByTestID("row-3").ByTestID("delete")`), and `el.Dispatch(ui.Event{Type: "keydown", Key: "Enter", CtrlKey: true})` sends any event; `screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})` reaches `UseHotkey`/`UseDocumentEvent`. There is no layout engine, so fake sizes with `el.SetLayout(uitest.Layout{...})` and scroll with `el.Scroll(top)`.
 
 ### 6. Call Third-Party JavaScript (`pogo/jsi`)
 
@@ -293,6 +303,7 @@ For a fuller wrapper (typed config converted to `jsi.Obj`, a Go callback that re
 - **Custom `<head>` / `<html>` / `<body>`**: Use `ServerConfig.Document` (favicons, fonts, CDN scripts, `lang`) instead of trying to render those tags from `Layout`, which only controls the inside of `#app`. Always include `d.Head`, `d.App` and `d.Scripts`, and spread `d.HTMLAttrs` / `d.BodyAttrs` on `<html>` / `<body>`.
 - **Theme, title and other document state from components**: `app.UseRootAttr(c, "data-theme", prefs.Theme)` (or `UseBodyAttr`) sets it in SSR and keeps it in sync on the client; the innermost mounted caller wins and `""` defers to the next one. `app.UseTitle(c, t)` overrides the route title, `app.UseTitleTemplate(c, fn)` in Layout formats all titles. Don't poke `document.documentElement` through `jsi`.
 - **Client-mutable app data**: after an RPC saves a preference, update the UI with `setPrefs := app.UseSetAppData(c, PrefsData); save.Run(next, setPrefs)` instead of `router.Reload()`. The server value wins on the next navigation, so the RPC must persist it (cookie, DB).
+- **Streaming RPCs**: in `srv.HandleStream` handlers, stop when `send` returns an error (the client cancelled or left); set cookies and headers before the first `send`, since it commits the response. Errors before the first chunk keep their status; later ones arrive in-band. Don't fake streaming with polling or a `UseQuery` loop.
 - **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.
 - **Security defaults you may trip over**: page URLs with a trailing slash 308-redirect to the slash-less path; SSR pages are `Cache-Control: private, no-cache` and RPCs `no-store` unless the loader/handler calls `app.SetHeader` (do that only for responses that are the same for every user); `rpc.Define` requires an explicit method and GET RPCs must be read-only; `ui.Attr("srcdoc", ...)` panics, so use `ui.UnsafeAttr` only for trusted markup; `/public/` serves regular files only (directories and symlinks are 404, in dev too, since `pogo build` drops them).
 - **Tailwind**: For production, run the Tailwind CLI from `pogo.json` (`beforeBuild` with `--minify`, `devProcesses` with `--watch`), output to `public/styles.css`, and list it in `Stylesheets`. For prototypes, add the Play CDN script via `ServerConfig.Document` (see `examples/tailwind`). Write class names as full literals in `ui.Class(...)` / `ui.IfItem(...)`; never build them by concatenation, which the CLI cannot detect.

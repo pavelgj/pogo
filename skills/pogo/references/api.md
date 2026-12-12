@@ -229,6 +229,45 @@ procs := rpc.UseQuery(c, shared.ProcessesRPC, shared.ProcessFilter{Sort: sort},
 - `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
 - RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
 - `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` and `UseQuery` fetches synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
+- `rpc.DefineStream[Req, Chunk, Resp](method, path)` -> `StreamEndpoint[Req, Chunk, Resp]` for streaming responses (LLM tokens, progress, long exports). The handler sends any number of chunks, then returns a final `Resp` (`struct{}` if there is none). Requests travel like `Define`'s; the response is `text/event-stream`. Register with `srv.HandleStream` (or `rpc.HandleStream` / `rpc.HandleStreamWithOptions` on a plain mux).
+
+```go
+// shared/
+var ChatRPC = rpc.DefineStream[ChatReq, ChatChunk, ChatResp]("POST", "/api/chat")
+
+// server: send fails (and ctx is cancelled) once the client goes away.
+srv.HandleStream(shared.ChatRPC, func(ctx context.Context, req shared.ChatReq, send func(shared.ChatChunk) error) (shared.ChatResp, error) {
+	for v, err := range chatFlow.Stream(ctx, req) { // Genkit streaming flow
+		if err != nil {
+			return shared.ChatResp{}, err
+		}
+		if v.Done {
+			return v.Output, nil
+		}
+		if err := send(v.Stream); err != nil {
+			return shared.ChatResp{}, err
+		}
+	}
+	return shared.ChatResp{}, nil
+})
+
+// component: chunks go into your own state; use a functional update.
+text, updateText := c.UseStateFunc("")
+chat := rpc.UseStream(c, shared.ChatRPC)
+send := func() {
+	updateText(func(string) string { return "" })
+	chat.Run(shared.ChatReq{Prompt: prompt}, func(ch shared.ChatChunk) {
+		updateText(func(prev string) string { return prev + ch.Text })
+	}, func(r shared.ChatResp) { setSession(r.SessionID) })
+}
+// chat.Pending, chat.Err, chat.Cancel() (aborts the request; the handler's send fails)
+
+// anywhere else (tests, CLIs): onChunk runs on the calling goroutine.
+resp, err := shared.ChatRPC.Stream(ctx, req, func(ch shared.ChatChunk) { fmt.Print(ch.Text) })
+```
+
+- Stream errors: an error returned before the first `send` is a normal JSON error with its real status (`*rpc.HTTPError`, same masking as `HandleRPC`); after it, the status and message arrive in-band and surface as the same `*rpc.HTTPError`. Panics are recovered into a 500. A stream cut off without a result is an error wrapping `io.ErrUnexpectedEOF`. `rpc.SetCookie`/`SetHeader` only work before the first `send`. Idle streams get an SSE keepalive comment every 15s. `ListenAndServe` sets no `WriteTimeout`; behind your own `http.Server`, don't set a short one.
+- `rpc.MockStream(t, ep, handler)` mocks a stream with `HandleStream`'s handler signature; mocked `UseStream` runs synchronously, so all chunks and the result have landed when `Run` returns.
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`) that rejects payloads nested deeper than 1000 levels (64 under TinyGo, whose fixed 64KB stacks would otherwise overflow).
 
 ## `github.com/pavelgj/pogo/jsi`

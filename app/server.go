@@ -570,6 +570,19 @@ func (s *Server) HandleRPC[Req, Resp any](ep rpc.Endpoint[Req, Resp], fn func(co
 	})
 }
 
+// HandleStream registers a streaming RPC endpoint (see rpc.HandleStream) with the
+// same body cap and error masking as HandleRPC.
+//
+// ListenAndServe sets no WriteTimeout, so streams can run as long as the handler
+// does; behind your own http.Server, keep WriteTimeout off (or long) for these.
+func (s *Server) HandleStream[Req, Chunk, Resp any](ep rpc.StreamEndpoint[Req, Chunk, Resp], fn func(context.Context, Req, func(Chunk) error) (Resp, error)) {
+	s.rpcPaths[ep.Path] = true
+	rpc.HandleStreamWithOptions(s.mux, ep, fn, rpc.HandlerOptions{
+		MaxBodyBytes: s.cfg.MaxBodyBytes,
+		ExposeErrors: s.cfg.DevMode,
+	})
+}
+
 // ListenAndServe starts the HTTP server on ServerConfig.Addr.
 func (s *Server) ListenAndServe() error {
 	log.Printf("pogo server listening on %s (dev=%v)", s.cfg.Addr, s.cfg.DevMode)
