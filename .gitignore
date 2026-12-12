@@ -4,3 +4,4 @@ _pogo_embed/
 *.wasm
 *.wasm.gz
 .DS_Store
+e2e/testapp/public/generated.css

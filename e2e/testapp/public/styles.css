@@ -1,0 +1,26 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+.shell header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+.shell nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shell main {
+  padding: 8px;
+}
+
+.sparkline-svg {
+  width: 320px;
+  height: 80px;
+}

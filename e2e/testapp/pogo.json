@@ -1,0 +1,11 @@
+{
+  "server": "./cmd/server",
+  "client": "./cmd/client",
+  "public": "./public",
+  "out": "./dist",
+  "addr": "127.0.0.1:3000",
+  "compiler": "go",
+  "beforeBuild": [
+    "printf '/* written by beforeBuild */\\n.generated-marker { color: rgb(1, 2, 3); }\\n' > public/generated.css"
+  ]
+}
