@@ -82,7 +82,7 @@ func runNewCmd(args []string) error {
   "client": "./cmd/client",
   "public": "./public",
   "out": "./dist",
-  "addr": ":3000",
+  "addr": "127.0.0.1:3000",
   "compiler": "go"
 }
 `,

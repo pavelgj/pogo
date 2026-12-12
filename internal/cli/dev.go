@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -85,9 +86,15 @@ func runDevCmd(args []string) error {
 	watchRoot := findModuleRoot(absDir)
 	go runner.watchLoop(ctx, watchRoot)
 
+	listenAddr := devListenAddr(cfg.Addr)
+	handler := runner.handler()
+	if isLoopbackAddr(listenAddr) {
+		handler = devHostGuard(handler)
+	}
 	srv := &http.Server{
-		Addr:    cfg.Addr,
-		Handler: runner.handler(),
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()
@@ -96,7 +103,12 @@ func runDevCmd(args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("pogo dev server ready at %s (watching %s)", formatDevURL(cfg.Addr), watchRoot)
+	log.Printf("pogo dev server ready at %s (watching %s)", formatDevURL(listenAddr), watchRoot)
+	if isLoopbackAddr(listenAddr) {
+		log.Printf("listening on %s only; use --addr 0.0.0.0:<port> to reach it from other devices", listenAddr)
+	} else {
+		log.Printf("listening on %s; the dev server is reachable from the network", listenAddr)
+	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -443,11 +455,65 @@ func waitForTCP(addr string, timeout time.Duration) error {
 	return fmt.Errorf("timeout waiting for %s", addr)
 }
 
-func formatDevURL(addr string) string {
+// devListenAddr resolves the dev server listen address. A bare ":port" binds
+// to loopback: the dev server serves source-derived builds, error overlays and
+// a reload stream, so exposing it on the network has to be explicit
+// ("0.0.0.0:3000" or a specific interface).
+func devListenAddr(addr string) string {
 	if strings.HasPrefix(addr, ":") {
-		return "http://localhost" + addr
+		return "127.0.0.1" + addr
 	}
-	return "http://" + addr
+	return addr
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	return isLoopbackHost(host)
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// devHostGuard rejects requests whose Host header isn't a loopback name. A
+// loopback bind alone doesn't stop DNS rebinding: a malicious page can point
+// its own hostname at 127.0.0.1 and then read dev responses same-origin. Only
+// applied for loopback binds; an explicit network bind is reached by LAN
+// names and IPs we can't enumerate.
+func devHostGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !isLoopbackHost(host) {
+			http.Error(w, "pogo dev: unexpected Host header "+strconv.Quote(r.Host)+"; the dev server only answers to localhost (use --addr 0.0.0.0:3000 to expose it)", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func formatDevURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr
+	}
+	switch {
+	case host == "" || host == "0.0.0.0" || host == "::" || isLoopbackHost(host):
+		host = "localhost"
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]"
+	}
+	return "http://" + host + ":" + port
 }
 
 type sseEvent struct {

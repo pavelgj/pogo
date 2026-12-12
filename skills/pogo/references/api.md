@@ -147,7 +147,7 @@ srv.Use(func(next http.Handler) http.Handler {
   "client": "./cmd/client",
   "public": "./public",
   "out": "./dist",
-  "addr": ":3000",
+  "addr": "127.0.0.1:3000",
   "compiler": "go",
   "panic": "print",
   "embed": false,
@@ -156,6 +156,8 @@ srv.Use(func(next http.Handler) http.Handler {
   "devProcesses": ["tailwindcss -i styles/app.css -o public/styles.css --watch"]
 }
 ```
+
+`addr` is the `pogo dev` listen address (also `--addr`). It defaults to loopback, and a bare `:3000` binds loopback too; on loopback the dev server also rejects requests whose `Host` isn't `localhost`/`127.0.0.1`/`[::1]` (DNS rebinding). Use `0.0.0.0:3000` to test from another device. The production server ignores it and listens on `ServerConfig.Addr` (default `POGO_ADDR` or `:3000`).
 
 `beforeBuild` runs shell commands (`sh -c`, `cmd /C` on Windows) in order from the project dir at the start of `pogo build`, before `public/` is hashed; any failure aborts the build. `devProcesses` are long-running commands started with `pogo dev` (output prefixed with the command name) and stopped with it, including child processes. Anything they write to watched files (`.css`, `.js`, `.html`, `.svg`, `.go`) triggers a reload; when only `.css` files changed, `pogo dev` re-fetches the page's same-origin stylesheets in place instead, keeping component state.
 

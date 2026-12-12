@@ -116,6 +116,7 @@ go install github.com/pavelgj/pogo@latest
 ```bash
 pogo new my-app && cd my-app
 pogo dev                                   # live reload at http://localhost:3000 (~0.4 s rebuilds, CSS hot-swaps)
+                                           # loopback only; --addr 0.0.0.0:3000 to reach it from other devices
 pogo test ./...                            # pure-Go component, SSR, hydration, and mocked-RPC tests
 pogo check                                 # fail if the client bundle pulls in heavy packages
 

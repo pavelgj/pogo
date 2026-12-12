@@ -2,6 +2,6 @@
   "server": "./cmd/server",
   "client": "./cmd/client",
   "out": "./dist",
-  "addr": ":3000",
+  "addr": "127.0.0.1:3000",
   "compiler": "go"
 }

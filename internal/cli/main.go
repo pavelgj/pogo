@@ -13,10 +13,12 @@ import (
 )
 
 type Config struct {
-	Server   string `json:"server"`
-	Client   string `json:"client"`
-	Public   string `json:"public"`
-	Out      string `json:"out"`
+	Server string `json:"server"`
+	Client string `json:"client"`
+	Public string `json:"public"`
+	Out    string `json:"out"`
+	// Addr is the `pogo dev` listen address. A bare ":port" binds to
+	// loopback; use "0.0.0.0:port" to expose the dev server on the network.
 	Addr     string `json:"addr"`
 	Compiler string `json:"compiler"`
 	// Panic selects TinyGo's panic strategy for production builds. The default
@@ -43,7 +45,7 @@ func loadConfig(dir string) (Config, error) {
 		Client:   "./cmd/client",
 		Public:   "./public",
 		Out:      "./dist",
-		Addr:     ":3000",
+		Addr:     "127.0.0.1:3000",
 		Compiler: "go",
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "pogo.json"))
@@ -120,7 +122,7 @@ func usage() {
 
 Usage:
   pogo new   <dir> [--module name] [--pogo-dir path]
-  pogo dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
+  pogo dev   [--dir .] [--addr 127.0.0.1:3000] [--compiler go|tinygo]
   pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--embed] [--analyze]
   pogo test  [--dir .] [go test args...]
   pogo check [--dir .]   (fails if the client imports heavy packages; prints the import chain)`)
