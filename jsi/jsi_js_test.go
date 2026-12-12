@@ -4,6 +4,8 @@ package jsi_test
 
 import (
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,16 +118,127 @@ func TestAwait(t *testing.T) {
 }
 
 func TestImport(t *testing.T) {
-	mod, err := jsi.Import("data:text/javascript,export default (a, b) => a + b; export const name = 'm';")
+	// Node can't import blob: URLs and data: is refused, so use file fixtures. The cwd
+	// comes from Node because TinyGo's os.Getwd doesn't see it.
+	wd := jsi.Global().Get("process").Call("cwd").String()
+	fixture := func(name string) string { return "file://" + filepath.ToSlash(filepath.Join(wd, "testdata", name)) }
+
+	mod, err := jsi.Import(fixture("mod.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if mod.Get("default").Invoke(2, 3).Int() != 5 || mod.Get("name").String() != "m" {
 		t.Fatal("unexpected module exports")
 	}
-	if _, err := jsi.Import("data:text/javascript,syntax error here"); err == nil {
+	if _, err := jsi.Import(fixture("bad.mjs")); err == nil {
 		t.Fatal("bad module: want error")
 	}
+	for _, u := range []string{"", "data:text/javascript,export default 1", " javascript:1"} {
+		if _, err := jsi.Import(u); err == nil || !strings.HasPrefix(err.Error(), "jsi: ") {
+			t.Errorf("Import(%q) = %v, want refusal", u, err)
+		}
+	}
+}
+
+func TestValueOfNilAndProto(t *testing.T) {
+	type floats []float64
+	type opts map[string]any
+	toJSON := func(x any) string {
+		return jsi.Global().Get("JSON").Call("stringify", x).String()
+	}
+	cases := []struct {
+		in   any
+		want string
+	}{
+		{[]int64(nil), `[]`},
+		{[]string(nil), `[]`},
+		{floats(nil), `[]`},
+		{jsi.Obj(nil), `{}`},
+		{opts(nil), `{}`},
+		{map[string]int(nil), `{}`},
+		{jsi.Obj{"d": []float64(nil)}, `{"d":[]}`},
+	}
+	for _, c := range cases {
+		if got := toJSON(jsi.ValueOf(c.in)); got != c.want {
+			t.Errorf("ValueOf(%#v) = %s, want %s", c.in, got, c.want)
+		}
+	}
+
+	// "__proto__" must become an own data property, not swap the prototype.
+	check := eval(t, `(o) => Object.getPrototypeOf(o) === Object.prototype && Object.hasOwn(o, "__proto__") && o.__proto__ !== Object.prototype`)
+	for _, in := range []any{
+		jsi.Obj{"__proto__": jsi.Obj{"x": 1}},
+		opts{"__proto__": jsi.Obj{"x": 1}},
+		map[string]int{"__proto__": 1},
+	} {
+		if !check.Invoke(jsi.ValueOf(in)).Bool() {
+			t.Errorf("ValueOf(%#v): __proto__ not stored as an own property", in)
+		}
+	}
+}
+
+func TestValueOfCyclePanics(t *testing.T) {
+	type opts map[string]any // goes through reflection, which uses more stack per level
+	m := map[string]any{}
+	m["self"] = m
+	o := opts{}
+	o["self"] = o
+	s := []any{nil}
+	s[0] = s
+	for name, in := range map[string]any{"map": m, "named map": o, "slice": s} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); !strings.Contains(fmt.Sprint(r), "nested more than") {
+					t.Fatalf("recovered %v, want a depth panic", r)
+				}
+			}()
+			jsi.ValueOf(in)
+		})
+	}
+}
+
+func TestErrorString(t *testing.T) {
+	if got := (*jsi.Error)(nil).Error(); got != "jsi: <nil>" {
+		t.Errorf("nil Error = %q", got)
+	}
+	cases := map[string]string{
+		`{name: null, message: "m"}`: "jsi: m",
+		`{name: 7, message: "m"}`:    "jsi: m",
+		`{name: "", message: "m"}`:   "jsi: m",
+		`{name: "E", message: "m"}`:  "jsi: E: m",
+		`Object.create(null)`:        "jsi: JavaScript error: <object>",
+		`"plain"`:                    "jsi: JavaScript error: plain",
+	}
+	for src, want := range cases {
+		if got := (&jsi.Error{Value: eval(t, src)}).Error(); got != want {
+			t.Errorf("Error(%s) = %q, want %q", src, got, want)
+		}
+	}
+}
+
+// WASM tests run under Node, which has no DOM: UseScript must stay inert there
+// instead of panicking on document.
+func TestUseScriptWithoutDOM(t *testing.T) {
+	comp := func(c *ui.Ctx, _ struct{}) ui.Node {
+		ready, err := jsi.UseScript(c, "/lib.js", jsi.ScriptOptions{Integrity: "sha384-x"})
+		_, badErr := jsi.UseScript(c, "javascript:alert(1)")
+		return ui.P(ui.Textf("%v %v %v", ready, err, badErr != nil))
+	}
+	s := uitest.Mount(ui.C(comp, struct{}{}))
+	s.Flush()
+	if got := s.Text(); got != "false <nil> true" {
+		t.Fatalf("text = %q", got)
+	}
+	s.Unmount()
+}
+
+func TestNilFuncPanics(t *testing.T) {
+	defer func() {
+		if r := recover(); !strings.Contains(fmt.Sprint(r), "nil func") {
+			t.Fatalf("recovered %v, want a 'nil func' panic", r)
+		}
+	}()
+	jsi.NewFunc(nil)
 }
 
 func TestUseFuncLatestClosureAndRelease(t *testing.T) {

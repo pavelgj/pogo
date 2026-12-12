@@ -58,8 +58,12 @@ func Null() Value { return null() }
 
 // ValueOf converts a Go value to JS. Supported: nil, bool, numbers, string, Value, Func,
 // slices and arrays (to JS arrays) and maps with string keys (to plain objects), nested
-// arbitrarily. Structs are not converted; build an Obj instead. Arguments to Call, New,
-// Invoke and Set, and values returned from Funcs, go through the same conversion.
+// up to 1000 levels (32 under TinyGo, whose goroutine stacks are small); deeper or
+// cyclic values panic. Structs are not converted; build an Obj instead. Nil slices and
+// maps become [] and {} (not null as in encoding/json), which is what JS libraries
+// expect for empty config. A "__proto__" map key becomes an ordinary property, as
+// with JSON.parse, rather than replacing the object's prototype. Arguments to Call,
+// New, Invoke and Set, and values returned from Funcs, go through the same conversion.
 func ValueOf(x any) Value { return valueOf(x) }
 
 // Node returns the DOM element a ui.DOMRef is attached to, or undefined when unmounted.
@@ -131,8 +135,13 @@ type Func struct {
 }
 
 // NewFunc wraps fn so JS can call it. The return value is converted like ValueOf.
-// Release it when done, or use UseFunc inside components.
-func NewFunc(fn func(this Value, args []Value) any) Func { return newFunc(fn) }
+// Release it when done, or use UseFunc inside components. Panics if fn is nil.
+func NewFunc(fn func(this Value, args []Value) any) Func {
+	if fn == nil {
+		panic("jsi: NewFunc called with a nil func")
+	}
+	return newFunc(fn)
+}
 
 // Release frees the JS wrapper. Later calls from JS do nothing and return undefined
 // (wasm_exec logs "call to released function").
@@ -149,7 +158,8 @@ func (f Func) Release() {
 func Await(promise Value) (Value, error) { return await(promise) }
 
 // Import loads an ES module with dynamic import() and returns its namespace object.
-// Relative URLs resolve against the page. Blocks like Await.
+// Relative URLs resolve against the page. Blocks like Await. Empty, javascript:,
+// vbscript: and data: URLs are refused with an error.
 func Import(url string) (Value, error) { return importModule(url) }
 
 // Try runs fn and returns a JS exception thrown inside it (by Call, New, Get, ...) as
@@ -162,6 +172,12 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
+	if e == nil {
+		return "jsi: <nil>"
+	}
+	if !available {
+		return "jsi: JavaScript error" // only constructed by hand off-browser (mocks)
+	}
 	v := e.Value
 	if v.Type() != "object" {
 		return "jsi: JavaScript error: " + v.String()
@@ -170,8 +186,41 @@ func (e *Error) Error() string {
 	if msg.IsUndefined() {
 		return "jsi: JavaScript error: " + v.String()
 	}
-	if name := v.Get("name"); !name.IsUndefined() {
+	if name := v.Get("name"); name.Type() == "string" && name.String() != "" {
 		return fmt.Sprintf("jsi: %s: %s", name.String(), msg.String())
 	}
 	return "jsi: " + msg.String()
+}
+
+// checkScriptURL rejects URLs UseScript and Import must not load: empty ones (which
+// resolve to the page itself) and schemes that run inline code (javascript:,
+// vbscript:, data:). It parses the scheme like a browser does: leading and trailing
+// spaces and control characters are ignored, and tabs and newlines are dropped
+// anywhere, so " java\tscript:" is still javascript:.
+func checkScriptURL(u string) error {
+	var scheme []byte
+	seen := false
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		if c == '\t' || c == '\n' || c == '\r' || (!seen && c <= ' ') {
+			continue
+		}
+		seen = true
+		isLetter := (c|0x20) >= 'a' && (c|0x20) <= 'z'
+		if c == ':' && len(scheme) > 0 {
+			switch string(scheme) {
+			case "javascript", "vbscript", "data":
+				return fmt.Errorf("jsi: refusing to load %s: URL %q", scheme, u)
+			}
+			return nil
+		}
+		if !isLetter && (len(scheme) == 0 || !(c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			return nil // no scheme: a relative URL
+		}
+		scheme = append(scheme, c|0x20)
+	}
+	if !seen {
+		return fmt.Errorf("jsi: empty script URL")
+	}
+	return nil
 }

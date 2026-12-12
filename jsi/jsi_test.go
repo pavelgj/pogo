@@ -3,6 +3,7 @@
 package jsi_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,6 +38,38 @@ func TestUnavailableOffBrowser(t *testing.T) {
 	}
 }
 
+func TestNilFuncPanics(t *testing.T) {
+	ops := map[string]func(){
+		"NewFunc": func() { jsi.NewFunc(nil) },
+		"UseFunc": func() {
+			ui.RenderToString(ui.C(func(c *ui.Ctx, _ struct{}) ui.Node {
+				jsi.UseFunc(c, nil)
+				return ui.Div()
+			}, struct{}{}))
+		},
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if !strings.Contains(fmt.Sprint(r), "nil func") {
+					t.Fatalf("recovered %v, want a 'nil func' panic", r)
+				}
+			}()
+			op()
+		})
+	}
+}
+
+func TestErrorStringOffBrowser(t *testing.T) {
+	if got := (&jsi.Error{}).Error(); got != "jsi: JavaScript error" {
+		t.Errorf("zero Error = %q", got)
+	}
+	if got := (*jsi.Error)(nil).Error(); got != "jsi: <nil>" {
+		t.Errorf("nil Error = %q", got)
+	}
+}
+
 func TestHooksAreSSRSafe(t *testing.T) {
 	comp := func(c *ui.Ctx, _ struct{}) ui.Node {
 		f := jsi.UseFunc(c, func(jsi.Value, []jsi.Value) any { return nil })
@@ -44,6 +77,13 @@ func TestHooksAreSSRSafe(t *testing.T) {
 		loaded, err := jsi.UseScript(c, "/lib.js")
 		if loaded || err != nil {
 			t.Errorf("UseScript during SSR = (%v, %v), want (false, nil)", loaded, err)
+		}
+		loaded, err = jsi.UseScript(c, "https://cdn.example/lib.js", jsi.ScriptOptions{Integrity: "sha384-x"})
+		if loaded || err != nil {
+			t.Errorf("UseScript with options during SSR = (%v, %v), want (false, nil)", loaded, err)
+		}
+		if _, err := jsi.UseScript(c, "javascript:alert(1)"); err == nil {
+			t.Error("UseScript(javascript:) during SSR: want error")
 		}
 		return ui.Div(ui.Text("ok"))
 	}

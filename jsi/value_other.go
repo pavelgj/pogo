@@ -8,6 +8,8 @@ type jsValue = struct{}
 
 const available = false
 
+func domAvailable() bool { return false }
+
 func unavailable(op string) {
 	panic("jsi: " + op + " called outside browser WASM; JS interop belongs in effects, " +
 		"event handlers or JS callbacks, which never run during SSR")

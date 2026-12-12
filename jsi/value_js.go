@@ -14,6 +14,20 @@ type jsValue = js.Value
 
 const available = true
 
+// domState caches whether a DOM exists: 0 unknown, 1 yes, 2 no. WASM tests under
+// Node have syscall/js but no document.
+var domState int8
+
+func domAvailable() bool {
+	if domState == 0 {
+		domState = 2
+		if js.Global().Get("document").Type() == js.TypeObject {
+			domState = 1
+		}
+	}
+	return domState == 1
+}
+
 // FromJS wraps a syscall/js value, for mixing jsi with raw syscall/js code.
 // Only available in js/wasm builds.
 func FromJS(v js.Value) Value { return Value{v} }
@@ -90,13 +104,21 @@ func await(promise Value) (Value, error) {
 var dynamicImport js.Value
 
 func importModule(url string) (Value, error) {
+	if err := checkScriptURL(url); err != nil {
+		return undefined(), err
+	}
 	if dynamicImport.IsUndefined() {
 		// pogo's boot script defines __pogoImport so CSP need not allow eval; the
-		// Function fallback covers other hosts (Node tests, custom documents).
-		dynamicImport = js.Global().Get("__pogoImport")
-		if dynamicImport.Type() != js.TypeFunction {
-			dynamicImport = js.Global().Get("Function").New("u", "return import(u)")
+		// Function fallback covers other hosts (Node tests, custom documents). Under a
+		// strict CSP the fallback throws, which must not crash the app; the failure
+		// isn't cached, so a later call retries.
+		imp := js.Global().Get("__pogoImport")
+		if imp.Type() != js.TypeFunction {
+			if err := try(func() { imp = js.Global().Get("Function").New("u", "return import(u)") }); err != nil {
+				return undefined(), fmt.Errorf("jsi: Import needs pogo's boot script (__pogoImport) or a CSP that allows eval: %w", err)
+			}
 		}
+		dynamicImport = imp
 	}
 	var p js.Value
 	if err := try(func() { p = dynamicImport.Invoke(url) }); err != nil {
@@ -135,8 +157,15 @@ func toJSArgs(args []any) []any {
 }
 
 // toJS maps x onto the types syscall/js.ValueOf accepts. Common shapes are handled by
-// the type switch; reflection covers named types and other slices and maps.
-func toJS(x any) any {
+// the type switch; reflection covers named types and other slices and maps. Maps are
+// built as JS objects here rather than by syscall/js, which assigns keys with a plain
+// set and so lets a "__proto__" key replace the object's prototype.
+func toJS(x any) any { return toJSDepth(x, 0) }
+
+func toJSDepth(x any, depth int) any {
+	if depth > maxDepth {
+		panic(fmt.Sprintf("jsi: value nested more than %d levels deep (cyclic map or slice?)", maxDepth))
+	}
 	switch t := x.(type) {
 	case nil, bool, string, int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64, uintptr, float32, float64, js.Value, js.Func:
@@ -146,15 +175,15 @@ func toJS(x any) any {
 	case Func:
 		return t.v
 	case map[string]any:
-		m := make(map[string]any, len(t))
+		o := newObject()
 		for k, v := range t {
-			m[k] = toJS(v)
+			setOwn(o, k, toJSDepth(v, depth+1))
 		}
-		return m
+		return o
 	case []any:
 		s := make([]any, len(t))
 		for i, v := range t {
-			s[i] = toJS(v)
+			s[i] = toJSDepth(v, depth+1)
 		}
 		return s
 	case []string:
@@ -166,7 +195,25 @@ func toJS(x any) any {
 	case []bool:
 		return sliceToJS(t)
 	}
-	return reflectToJS(reflect.ValueOf(x))
+	return reflectToJS(reflect.ValueOf(x), depth)
+}
+
+func newObject() js.Value { return js.Global().Get("Object").New() }
+
+// setOwn sets o[k] = v as an own data property. A plain set of "__proto__" would
+// run the Object.prototype.__proto__ setter; defineProperty doesn't, matching what
+// JSON.parse does with that key.
+func setOwn(o js.Value, k string, v any) {
+	if k != "__proto__" {
+		o.Set(k, v)
+		return
+	}
+	desc := newObject()
+	desc.Set("value", v)
+	desc.Set("writable", true)
+	desc.Set("enumerable", true)
+	desc.Set("configurable", true)
+	js.Global().Get("Object").Call("defineProperty", o, k, desc)
 }
 
 func sliceToJS[T any](s []T) []any {
@@ -177,7 +224,7 @@ func sliceToJS[T any](s []T) []any {
 	return out
 }
 
-func reflectToJS(rv reflect.Value) any {
+func reflectToJS(rv reflect.Value, depth int) any {
 	switch rv.Kind() {
 	case reflect.Bool:
 		return rv.Bool()
@@ -190,32 +237,27 @@ func reflectToJS(rv reflect.Value) any {
 	case reflect.String:
 		return rv.String()
 	case reflect.Slice, reflect.Array:
-		if rv.Kind() == reflect.Slice && rv.IsNil() {
-			return nil
-		}
+		// A nil slice has Len 0, so it becomes [] like the fast-path types.
 		out := make([]any, rv.Len())
 		for i := range out {
-			out[i] = toJS(rv.Index(i).Interface())
+			out[i] = toJSDepth(rv.Index(i).Interface(), depth+1)
 		}
 		return out
 	case reflect.Map:
 		if rv.Type().Key().Kind() != reflect.String {
 			break
 		}
-		if rv.IsNil() {
-			return nil
-		}
-		out := make(map[string]any, rv.Len())
+		o := newObject() // a nil map becomes {}
 		iter := rv.MapRange()
 		for iter.Next() {
-			out[iter.Key().String()] = toJS(iter.Value().Interface())
+			setOwn(o, iter.Key().String(), toJSDepth(iter.Value().Interface(), depth+1))
 		}
-		return out
+		return o
 	case reflect.Pointer, reflect.Interface:
 		if rv.IsNil() {
 			return nil
 		}
-		return toJS(rv.Elem().Interface())
+		return toJSDepth(rv.Elem().Interface(), depth+1)
 	}
 	panic(fmt.Sprintf("jsi: cannot convert %s to a JS value (use jsi.Obj for structs)", rv.Type()))
 }

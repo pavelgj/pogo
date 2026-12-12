@@ -10,13 +10,20 @@ import (
 // UseFunc returns a JS-callable Func with a stable identity for the component's
 // lifetime. Each call runs the fn from the latest render, so it can read current state
 // without being re-created; it is released on unmount. During SSR it returns an inert
-// Func.
+// Func. Panics if fn is nil.
 //
 //	onPick := jsi.UseFunc(c, func(this jsi.Value, args []jsi.Value) any {
 //		setPicked(args[0].String())
 //		return nil
 //	})
+//
+// Known gap: the wrapper is created during render and released by an effect cleanup,
+// so if a ui.ErrorBoundary discards the component during its first mount (before
+// effects run), that one wrapper is never released.
 func UseFunc(c *ui.Ctx, fn func(this Value, args []Value) any) Func {
+	if fn == nil {
+		panic("jsi: UseFunc called with a nil func")
+	}
 	latest := c.UseRef(fn)
 	latest.Current = fn
 	held := c.UseRef(Func{})
@@ -40,25 +47,56 @@ func UseFunc(c *ui.Ctx, fn func(this Value, args []Value) any) Func {
 // UseScript loads a classic <script src> once per page and re-renders when it settles.
 // Every component asking for the same src shares one tag; a script that already loaded
 // reports loaded on the first render. A failed load is not cached, so a later mount
-// retries. During SSR and native uitest it always reports (false, nil).
+// retries. Empty, javascript:, vbscript: and data: URLs are refused with an error and
+// no tag. Without a DOM (SSR, native uitest, WASM tests under Node) it always reports
+// (false, nil).
 //
 //	ready, err := jsi.UseScript(c, "/public/vendor/chart.js")
-func UseScript(c *ui.Ctx, src string) (loaded bool, err error) {
+//
+// Pass ScriptOptions to pin a CDN script with Subresource Integrity:
+//
+//	ready, err := jsi.UseScript(c, "https://cdn.example/lib@1.2.3/lib.min.js",
+//		jsi.ScriptOptions{Integrity: "sha384-..."})
+func UseScript(c *ui.Ctx, src string, opts ...ScriptOptions) (loaded bool, err error) {
+	if len(opts) > 1 {
+		panic("jsi: UseScript takes at most one ScriptOptions")
+	}
+	var opt ScriptOptions
+	if len(opts) == 1 {
+		opt = opts[0]
+	}
+	urlErr := checkScriptURL(src)
+	live := available && urlErr == nil && domAvailable()
 	initial := scriptState{src: src}
-	if available {
+	if live {
 		initial = scripts.peek(src)
 	}
 	st, set := c.UseState(initial)
 	c.UseEffect(func() func() {
-		if !available {
-			return nil // native uitest runs effects; stay unloaded so ready-gated code never touches JS
+		if !live {
+			return nil // no DOM to load into; stay unloaded so ready-gated code never touches JS
 		}
-		return scripts.load(src, set)
+		return scripts.load(src, opt, set)
 	}, src)
+	if urlErr != nil {
+		return false, urlErr
+	}
 	if st.src != src {
 		return false, nil // src changed; the effect for the new src has not reported yet
 	}
 	return st.loaded, st.err
+}
+
+// ScriptOptions are extra attributes for the <script> tag UseScript adds. Components
+// share one tag per src, so the first caller's options win.
+type ScriptOptions struct {
+	// Integrity is a Subresource Integrity hash ("sha384-..."). The browser refuses to
+	// run a script that doesn't match, and UseScript reports a load error.
+	Integrity string
+	// CrossOrigin sets the crossorigin attribute ("anonymous" or "use-credentials").
+	// It defaults to "anonymous" when Integrity is set, since SRI on a cross-origin
+	// script needs a CORS request.
+	CrossOrigin string
 }
 
 type scriptState struct {
@@ -92,14 +130,14 @@ func (r *scriptRegistry) peek(src string) scriptState {
 
 // load subscribes notify to src's outcome, injecting the tag on first use. The returned
 // func unsubscribes (used as the effect cleanup).
-func (r *scriptRegistry) load(src string, notify func(scriptState)) func() {
+func (r *scriptRegistry) load(src string, opt ScriptOptions, notify func(scriptState)) func() {
 	r.mu.Lock()
 	e := r.entries[src]
 	if e == nil {
 		e = &scriptEntry{state: scriptState{src: src}, waiters: map[int]func(scriptState){}}
 		r.entries[src] = e
 		r.mu.Unlock()
-		r.inject(src, e)
+		r.inject(src, opt, e)
 		r.mu.Lock()
 	}
 	if e.state.loaded || e.state.err != nil {
@@ -119,7 +157,7 @@ func (r *scriptRegistry) load(src string, notify func(scriptState)) func() {
 	}
 }
 
-func (r *scriptRegistry) inject(src string, e *scriptEntry) {
+func (r *scriptRegistry) inject(src string, opt ScriptOptions, e *scriptEntry) {
 	doc := Global().Get("document")
 	el := doc.Call("createElement", "script")
 	var onLoad, onError Func
@@ -146,11 +184,25 @@ func (r *scriptRegistry) inject(src string, e *scriptEntry) {
 		return nil
 	})
 	onError = NewFunc(func(Value, []Value) any {
-		settle(scriptState{src: src, err: fmt.Errorf("jsi: failed to load script %q", src)})
+		err := fmt.Errorf("jsi: failed to load script %q", src)
+		if opt.Integrity != "" {
+			err = fmt.Errorf("jsi: failed to load script %q (network error, integrity mismatch, or no CORS headers)", src)
+		}
+		settle(scriptState{src: src, err: err})
 		return nil
 	})
 	el.Call("addEventListener", "load", onLoad)
 	el.Call("addEventListener", "error", onError)
+	crossOrigin := opt.CrossOrigin
+	if opt.Integrity != "" {
+		el.Set("integrity", opt.Integrity)
+		if crossOrigin == "" {
+			crossOrigin = "anonymous"
+		}
+	}
+	if crossOrigin != "" {
+		el.Set("crossOrigin", crossOrigin)
+	}
 	el.Set("src", src)
 	doc.Get("head").Call("appendChild", el)
 }
