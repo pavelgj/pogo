@@ -60,6 +60,12 @@ func runNewCmd(args []string) error {
 	if mod == "" {
 		mod = filepath.Base(absTarget)
 	}
+	if err := checkModulePath(mod); err != nil {
+		if modName == "" {
+			return fmt.Errorf("directory name %q is not a valid module path (%v); pass --module", mod, err)
+		}
+		return fmt.Errorf("--module %q: %v", mod, err)
+	}
 
 	// The tool directive makes `go tool pogo ...` run the CLI version pinned in go.mod.
 	goMod := fmt.Sprintf("module %s\n\ngo 1.27.0\n\ntool github.com/pavelgj/pogo\n", mod)
@@ -235,4 +241,30 @@ func pogoVersion() string {
 		return ""
 	}
 	return v
+}
+
+// checkModulePath accepts a conservative subset of Go module paths. The path is
+// pasted into go.mod and into generated Go source as an import string, so anything
+// beyond these characters (quotes, newlines, spaces) could inject directives or code.
+func checkModulePath(mod string) error {
+	if mod == "" {
+		return fmt.Errorf("module path is empty")
+	}
+	for _, c := range mod {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~/", c)
+		if !ok {
+			return fmt.Errorf("invalid character %q (allowed: letters, digits, - . _ ~ /)", c)
+		}
+	}
+	for elem := range strings.SplitSeq(mod, "/") {
+		switch {
+		case elem == "":
+			return fmt.Errorf("empty path element (leading, trailing or double slash)")
+		case elem == "." || elem == "..":
+			return fmt.Errorf("path element %q is not allowed", elem)
+		case strings.HasPrefix(elem, ".") || strings.HasSuffix(elem, "."):
+			return fmt.Errorf("path element %q can't start or end with a dot", elem)
+		}
+	}
+	return nil
 }

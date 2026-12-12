@@ -194,6 +194,7 @@ func runBuildCmd(args []string) error {
 
 // copyHashedPublic skips dotfiles and dot-directories (.DS_Store, .env, .git) so they
 // are never shipped; .well-known is the one dot-directory that is meant to be public.
+// Only regular files are copied.
 func copyHashedPublic(srcRoot, dstRoot string, assetMap map[string]string) error {
 	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -206,6 +207,12 @@ func copyHashedPublic(srcRoot, dstRoot string, assetMap map[string]string) error
 			return nil
 		}
 		if d.IsDir() {
+			return nil
+		}
+		// Symlinks (and other non-regular files) are skipped: copying would follow a
+		// link to wherever it points, shipping files from outside public/.
+		if !d.Type().IsRegular() {
+			fmt.Fprintf(os.Stderr, "warning: skipping non-regular file in public/: %s\n", path)
 			return nil
 		}
 		rel, err := filepath.Rel(srcRoot, path)
