@@ -19,6 +19,10 @@ import (
 // for offline or embedded builds.
 var Src = "https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"
 
+// Integrity is the Subresource Integrity hash of Src, so a compromised CDN can't swap
+// in different code. Update it together with Src, or clear it for a same-origin copy.
+var Integrity = "sha384-15+MaZPOQzB6LgzespevqKOM2SRE6r5627BhWsFOtm0OQQS0adbw35Gsmt3mxPVE"
+
 // Type is a Chart.js chart type.
 type Type string
 
@@ -89,7 +93,7 @@ type Props struct {
 //	})
 func Chart(c *ui.Ctx, p Props) ui.Node {
 	canvas := c.UseDOMRef()
-	ready, loadErr := jsi.UseScript(c, Src)
+	ready, loadErr := jsi.UseScript(c, Src, jsi.ScriptOptions{Integrity: Integrity})
 	inst := c.UseRef(jsi.Value{})
 
 	// UseFunc runs the latest render's closure, so these read current props without the
@@ -209,10 +213,14 @@ func (d Data) point(datasetIndex, index int) Point {
 	return pt
 }
 
-// child returns obj[key], creating an empty object there if it is missing.
+// child returns obj[key], creating an empty object there if it is missing. Only own
+// properties count, so a key like "constructor" never resolves to an inherited value.
 func child(obj jsi.Value, key string) jsi.Value {
-	v := obj.Get(key)
-	if v.IsUndefined() || v.IsNull() {
+	var v jsi.Value
+	if jsi.Global().Get("Object").Call("hasOwn", obj, key).Bool() {
+		v = obj.Get(key)
+	}
+	if v.Type() != "object" || v.IsNull() {
 		v = jsi.ValueOf(jsi.Obj{})
 		obj.Set(key, v)
 	}

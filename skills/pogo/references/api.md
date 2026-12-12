@@ -138,15 +138,16 @@ srv.Use(func(next http.Handler) http.Handler {
 
 ## `github.com/pavelgj/pogo/jsi`
 
-Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` operation panics, except the zero-value predicates (`IsUndefined`, `IsNull`, `Truthy`, `Type`). The hooks are inert during SSR and native uitest (`UseScript` never reports loaded), so ready-gated effects are safe in component tests. `jsi.Available()` reports browser WASM.
+Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` operation panics, except the zero-value predicates (`IsUndefined`, `IsNull`, `Truthy`, `Type`). The hooks are inert without a DOM: SSR, native uitest and WASM tests under Node (`UseScript` never reports loaded), so ready-gated effects are safe in component tests. `jsi.Available()` reports browser WASM.
 
 - `jsi.Global()`, `jsi.Undefined()`, `jsi.Null()`, `jsi.Node(domRef)` (mounted element or undefined)
-- `jsi.ValueOf(x)`: nil, bool, numbers, string, `Value`, `Func`, slices/arrays, string-keyed maps (nested); structs panic, use `jsi.Obj` (`map[string]any`). Arguments to `Call`/`New`/`Invoke`/`Set` and `Func` return values convert the same way.
+- `jsi.ValueOf(x)`: nil, bool, numbers, string, `Value`, `Func`, slices/arrays, string-keyed maps (nested); structs panic, use `jsi.Obj` (`map[string]any`). Nil slices/maps become `[]`/`{}` (not `null`); a `"__proto__"` key becomes an own property; nesting deeper than 1000 levels (32 under TinyGo), e.g. a cyclic map, panics. Arguments to `Call`/`New`/`Invoke`/`Set` and `Func` return values convert the same way.
 - `jsi.Value`: `.Get(k)`, `.Set(k, x)`, `.Delete(k)`, `.Index(i)`, `.SetIndex(i, x)`, `.Len()`, `.Call(m, args...)`, `.Invoke(args...)`, `.New(args...)`, `.String()`, `.Int()`, `.Float()`, `.Bool()`, `.Type()` (typeof, "null" for null), `.IsUndefined()`, `.IsNull()`, `.Truthy()`, `.Equal(w)`, `.InstanceOf(t)`. The zero `Value` is undefined.
-- `jsi.NewFunc(func(this jsi.Value, args []jsi.Value) any) jsi.Func` (embeds `Value`; call `.Release()`)
-- `jsi.UseFunc(c, fn) jsi.Func`: stable identity, calls the latest `fn`, released on unmount
-- `jsi.UseScript(c, src) (loaded bool, err error)`: one `<script>` per src per page, re-renders on load; failures are not cached
-- `jsi.Await(promise) (jsi.Value, error)`, `jsi.Import(url) (jsi.Value, error)`: block, so call from your own goroutine; rejections are `*jsi.Error`
+- `jsi.NewFunc(func(this jsi.Value, args []jsi.Value) any) jsi.Func` (embeds `Value`; call `.Release()`); panics on a nil fn
+- `jsi.UseFunc(c, fn) jsi.Func`: stable identity, calls the latest `fn`, released on unmount; panics on a nil fn
+- `jsi.UseScript(c, src, opts ...jsi.ScriptOptions) (loaded bool, err error)`: one `<script>` per src per page, re-renders on load; failures are not cached. Empty, `javascript:`, `vbscript:` and `data:` URLs return an error.
+- `jsi.ScriptOptions{Integrity, CrossOrigin string}`: SRI hash (`"sha384-..."`) for CDN scripts; `CrossOrigin` defaults to `"anonymous"` when `Integrity` is set. Shared per src, so the first caller's options win.
+- `jsi.Await(promise) (jsi.Value, error)`, `jsi.Import(url) (jsi.Value, error)`: block, so call from your own goroutine; rejections are `*jsi.Error`. `Import` refuses the same URLs as `UseScript`. It uses `window.__pogoImport` from pogo's boot script, so a strict CSP (no `unsafe-eval`) works; elsewhere it falls back to `Function`, and a CSP failure comes back as an error.
 - `jsi.Try(func()) error`: JS exceptions as `*jsi.Error` (`.Value` holds the thrown value)
 - js/wasm builds only: `jsi.FromJS(js.Value)`, `v.JS() js.Value` for mixing with `syscall/js`
 

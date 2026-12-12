@@ -207,7 +207,16 @@ go func() {
 }()
 ```
 
-The package compiles on the server, where every call panics: effects and handlers never run during SSR, so a panic means interop code ended up in the render path. In native `uitest` the hooks stay inert (`UseScript` never reports loaded), so ready-gated effects never touch JS. See the Interop page in [`examples/demo`](examples/demo/shared/interop.go), and [`examples/chartjs`](examples/chartjs) for a complete wrapper around Chart.js from its CDN.
+Pin CDN scripts with Subresource Integrity so a compromised CDN can't swap the code. `UseScript` sets `crossorigin="anonymous"` when an integrity hash is given:
+
+```go
+ready, err := jsi.UseScript(c, "https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js",
+	jsi.ScriptOptions{Integrity: "sha384-15+MaZPOQzB6LgzespevqKOM2SRE6r5627BhWsFOtm0OQQS0adbw35Gsmt3mxPVE"})
+```
+
+`UseScript` and `Import` refuse empty, `javascript:`, `vbscript:` and `data:` URLs with an error. `jsi.ValueOf` (and every argument passed to JS) turns nil slices and maps into `[]` and `{}`, and stores a `"__proto__"` key as a plain property.
+
+The package compiles on the server, where every call panics: effects and handlers never run during SSR, so a panic means interop code ended up in the render path. Without a DOM (SSR, native `uitest`, WASM tests under Node) the hooks stay inert (`UseScript` never reports loaded), so ready-gated effects never touch JS. See the Interop page in [`examples/demo`](examples/demo/shared/interop.go), and [`examples/chartjs`](examples/chartjs) for a complete wrapper around Chart.js from its CDN.
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)
 

@@ -38,7 +38,7 @@ Changing `Data` updates the existing chart (`chart.update()`), while changing `T
 
 The wrapper follows the general recipe for third-party widgets:
 
-1. `jsi.UseScript(c, chart.Src)` adds one `<script>` tag per page and re-renders when it loads. During SSR and in native tests it reports not loaded, so the server renders a sized placeholder.
+1. `jsi.UseScript(c, chart.Src, jsi.ScriptOptions{Integrity: chart.Integrity})` adds one `<script>` tag per page and re-renders when it loads. The pinned SRI hash makes the browser refuse a tampered CDN copy. During SSR and in native tests it reports not loaded, so the server renders a sized placeholder.
 2. The component renders an empty `<canvas>` and hands it to `new Chart(...)` in an effect gated on `ready`, via `jsi.Node(ref)`. Chart.js owns the canvas, and the reconciler leaves the attributes Chart.js sets alone.
 3. Go config is converted to plain JS values (`jsi.Obj`, slices, primitives); structs are not converted implicitly.
 4. `jsi.UseFunc` turns `OnClick` and `TooltipLabel` into stable JS functions that always run the latest props. The tooltip callback returns a Go string to Chart.js.
