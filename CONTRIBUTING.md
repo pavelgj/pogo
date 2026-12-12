@@ -15,6 +15,9 @@ go test -race ./...
 # WASM tests for the packages that have js/wasm code paths
 GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wire/... ./rpc/... ./uitest/... ./jsi/...
 
+# Browser e2e tests (separate module, needs Chrome; see e2e/README.md)
+(cd e2e && go test ./... -compilers=go)
+
 # Lint
 gofmt -l . && go vet ./...
 GOOS=js GOARCH=wasm go vet ./examples/demo/cmd/client ./examples/tailwind/cmd/client ./examples/chartjs/cmd/client
@@ -36,5 +39,5 @@ go run . build --dir ./examples/demo --compiler tinygo --analyze
   - `README.md` (package overview, use cases, CLI line),
   - `skills/pogo/SKILL.md` and `skills/pogo/references/api.md` (agents read these),
   - `examples/demo` when the feature is user-facing, since it doubles as the reference app.
-- **Tests.** Prefer pure-Go `uitest` tests for components and `httptest` for server behavior; add WASM tests when touching js/wasm-only code.
+- **Tests.** Prefer pure-Go `uitest` tests for components and `httptest` for server behavior; add WASM tests when touching js/wasm-only code. Behavior that only shows up in a real browser or a real `pogo build`/`pogo dev` run (hydration, hot reload, interop, prod builds) belongs in `e2e/`, usually through `e2e/testapp`. Bugs found by QA runs land there as regressions.
 - **Comments** should explain tradeoffs and non-obvious decisions, briefly.

@@ -19,3 +19,23 @@ jobs:
         run: GOOS=js GOARCH=wasm go build ./ui/... ./app/... ./rpc/... ./wire/... ./examples/demo/cmd/client
       - name: Build demo production bundle (Go compiler)
         run: go run ./cmd/pogo build --dir ./examples/demo --compiler go
+
+  # Browser end-to-end suite (nested module in e2e/, drives headless Chrome).
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: e2e/go.sum
+      - uses: acifani/setup-tinygo@v2
+        with:
+          tinygo-version: "0.45.0"
+      - name: Install brotli and wasm-opt
+        run: sudo apt-get update && sudo apt-get install -y brotli binaryen
+      - name: Run e2e tests (Go and TinyGo builds)
+        working-directory: e2e
+        env:
+          E2E_REQUIRE_TINYGO: "1"
+        run: go test -v -timeout 20m ./...
