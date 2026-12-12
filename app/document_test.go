@@ -34,17 +34,19 @@ func TestCustomDocument(t *testing.T) {
 		"manifest.json": {Data: []byte(`{
 			"wasmPath": "/_pogo/app.abc.wasm",
 			"wasmExecPath": "/_pogo/wasm_exec.def.js",
-			"assetMap": {"/public/favicon.svg": "/public/favicon.123.svg"}
+			"assetMap": {"/public/favicon.svg": "/public/favicon.123.svg", "/public/site.css": "/public/site.456.css"}
 		}`)},
 	}
 	srv := app.NewServer(app.ServerConfig{
-		DistFS:    dist,
-		PublicDir: "/nonexistent",
+		DistFS:      dist,
+		PublicDir:   "/nonexistent",
+		Stylesheets: []string{"public/site.css"}, // no leading slash: still resolved
 		Document: func(c *ui.Ctx, d app.DocumentParts) ui.Node {
 			th := app.UseAppData(c, themeData)
 			return ui.Html(ui.Lang("de"), ui.Class(th.Name),
 				ui.Head(d.Head,
 					ui.Link(ui.Rel("icon"), ui.Href(d.Asset("/public/favicon.svg"))),
+					ui.Link(ui.Rel("apple-touch-icon"), ui.Href(d.Asset("public/favicon.svg"))),
 					ui.Script(ui.Src("https://cdn.example/tw.js")),
 					ui.Script(ui.UnsafeHTML(`window.x = 1 < 2;`)),
 				),
@@ -63,6 +65,8 @@ func TestCustomDocument(t *testing.T) {
 		for _, want := range []string{
 			"<!doctype html>\n<html class=\"dark\" lang=\"de\"><head><meta charset=\"utf-8\">",
 			`<link href="/public/favicon.123.svg" rel="icon">`,
+			`<link href="/public/favicon.123.svg" rel="apple-touch-icon">`,
+			`<link href="/public/site.456.css" rel="stylesheet">`,
 			`<script src="https://cdn.example/tw.js"></script>`,
 			`<script>window.x = 1 < 2;</script>`,
 			`<body class="bg-slate-950"><div id="app">`,
@@ -80,6 +84,14 @@ func TestCustomDocument(t *testing.T) {
 	// Asset falls back to the path when there is no hashed copy (dev, unknown file).
 	if got := (app.DocumentParts{}).Asset("/public/x.png"); got != "/public/x.png" {
 		t.Errorf("Asset fallback = %q", got)
+	}
+	// The leading slash is added even without a hashed copy, so hrefs never go
+	// path-relative on nested routes; external URLs are untouched.
+	if got := (app.DocumentParts{}).Asset("public/x.png"); got != "/public/x.png" {
+		t.Errorf("Asset slash fix = %q", got)
+	}
+	if got := (app.DocumentParts{}).Asset("https://cdn.example/x.css"); got != "https://cdn.example/x.css" {
+		t.Errorf("Asset external = %q", got)
 	}
 }
 

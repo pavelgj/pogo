@@ -1,6 +1,10 @@
 package app
 
-import "github.com/pavelgj/pogo/ui"
+import (
+	"strings"
+
+	"github.com/pavelgj/pogo/ui"
+)
 
 // DocumentFunc renders the full HTML document around the app. It runs on the
 // server only (never hydrated), inside the same app data and router providers as
@@ -30,9 +34,19 @@ type DocumentParts struct {
 }
 
 // Asset returns the content-hashed URL of a /public file in prod builds (served
-// immutable) and path unchanged otherwise, e.g. d.Asset("/public/favicon.svg").
+// immutable) and the path unchanged otherwise, e.g. d.Asset("/public/favicon.svg").
+// "public/x" is treated as "/public/x"; a relative href would break on nested routes.
 func (d DocumentParts) Asset(path string) string {
-	if mapped, ok := d.assets[path]; ok {
+	return resolveAsset(d.assets, path)
+}
+
+// resolveAsset maps a /public path to its hashed URL, leaving anything else
+// (external URLs, unknown files) as-is apart from the leading-slash fix.
+func resolveAsset(assets map[string]string, path string) string {
+	if strings.HasPrefix(path, "public/") {
+		path = "/" + path
+	}
+	if mapped, ok := assets[path]; ok {
 		return mapped
 	}
 	return path

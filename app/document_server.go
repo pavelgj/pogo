@@ -28,11 +28,7 @@ func (s *Server) documentParts(head Head, ssrHTML, safeJSON string) DocumentPart
 		headNodes = append(headNodes, ui.Meta(ui.Attr(t.Attr, t.Key), ui.Attr("content", t.Content), ui.Attr(headMetaAttr, "")))
 	}
 	for _, css := range s.cfg.Stylesheets {
-		resolved := css
-		if mapped, ok := s.manifest.AssetMap[css]; ok {
-			resolved = mapped
-		}
-		headNodes = append(headNodes, ui.Link(ui.Rel("stylesheet"), ui.Href(resolved)))
+		headNodes = append(headNodes, ui.Link(ui.Rel("stylesheet"), ui.Href(resolveAsset(s.manifest.AssetMap, css))))
 	}
 
 	// ssrHTML and safeJSON are already rendered/escaped, so they go in as raw content.
