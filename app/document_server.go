@@ -70,6 +70,8 @@ const pageDataID = "__POGO_DATA__"
 // %q is the WASM URL.
 const wasmBootScript = `
 (function() {
+  // jsi.Import uses this so dynamic import() works without CSP allowing eval.
+  globalThis.__pogoImport = (u) => import(u);
   const go = new Go();
   const wasmURL = %q;
   const boot = WebAssembly.instantiateStreaming

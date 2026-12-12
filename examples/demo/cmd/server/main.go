@@ -154,6 +154,8 @@ func main() {
 		return shared.AboutProps{GoVersion: runtime.Version()}, nil
 	})
 
+	srv.HandleRoute(shared.InteropRoute, nil)
+
 	// Typed JSON RPC endpoints.
 	srv.HandleRPC(shared.CreateTodoRPC, func(ctx context.Context, req shared.CreateTodoReq) (shared.Todo, error) {
 		return store.Add(req.Title)

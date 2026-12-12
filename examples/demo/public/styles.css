@@ -199,3 +199,31 @@ body {
   text-decoration: line-through;
   color: var(--muted);
 }
+
+.sparkline {
+  min-height: 80px;
+  margin: 0.5rem 0;
+}
+
+.sparkline-svg {
+  width: 100%;
+  height: 80px;
+  overflow: visible;
+}
+
+.sparkline-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.sparkline-dot {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 2;
+  cursor: pointer;
+}
+
+.sparkline-dot:hover {
+  fill: var(--accent);
+}

@@ -35,6 +35,7 @@ func Layout(c *ui.Ctx, page ui.Node) ui.Node {
 			ui.Nav(ui.Class("nav"),
 				navLink("/", "Home"),
 				navLink("/todos", fmt.Sprintf("Todos (%d)", site.OpenTodos)),
+				navLink("/interop", "Interop"),
 				navLink("/about", "About"),
 			),
 			ui.If(router.Loading, ui.Span(ui.Class("badge"), ui.Text("Loading..."))),

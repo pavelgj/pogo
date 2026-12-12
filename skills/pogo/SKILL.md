@@ -216,6 +216,46 @@ func TestTodosPage(t *testing.T) {
 
 `rpc.Mock` runs mocked `rpc.UseMutation` calls synchronously so tests stay deterministic without `time.Sleep`.
 
+### 6. Call Third-Party JavaScript (`pogo/jsi`)
+
+Use `pogo/jsi` instead of `syscall/js`: it compiles on the server too, so shared components need no build tags. Wrap each library in a component:
+
+```go
+func Sparkline(c *ui.Ctx, p SparklineProps) ui.Node {
+	box := c.UseDOMRef()
+	ready, loadErr := jsi.UseScript(c, "/public/vendor/sparkline.js")
+	chart := c.UseRef(jsi.Value{})
+	onPick := jsi.UseFunc(c, func(_ jsi.Value, args []jsi.Value) any {
+		p.OnPick(args[0].Get("index").Int()) // latest props; stable identity; released on unmount
+		return nil
+	})
+
+	c.UseEffect(func() func() { // create once the script is ready, destroy on unmount
+		if !ready {
+			return nil
+		}
+		chart.Current = jsi.Global().Get("Sparkline").New(jsi.Node(box), jsi.Obj{"data": p.Points, "onPick": onPick})
+		return func() { chart.Current.Call("destroy"); chart.Current = jsi.Value{} }
+	}, ready)
+
+	c.UseEffect(func() func() { // push prop changes into the live instance
+		if !chart.Current.IsUndefined() {
+			chart.Current.Call("setData", p.Points)
+		}
+		return nil
+	}, p.Points)
+
+	if loadErr != nil {
+		return ui.P(ui.Text(loadErr.Error()))
+	}
+	return ui.Div(ui.AttachRef(box)) // empty: the library owns its children
+}
+```
+
+`jsi.Await(promise)` and `jsi.Import(url)` block, so run them in `go func() { ... }()` and report back with a state setter. Wrap calls that may throw in `jsi.Try(func() { ... })` to get a `*jsi.Error`.
+
+For a fuller wrapper (typed config converted to `jsi.Obj`, a Go callback that returns a value to JS, mutating the live instance so it animates, re-creating on type/options change), see `examples/chartjs/chart/chart.go`. In native `uitest` the jsi hooks are inert (`UseScript` never reports loaded, the zero `jsi.Value` reports `IsUndefined()`), so test the Go side of such components without a browser.
+
 ## Guardrails and Common Pitfalls
 
 - **Keep WASM imports lean**: Never import `encoding/json`, `net/http`, `net/url`, or `regexp` in `shared/` or `cmd/client/`. Use `pogo/wire`, which matches `encoding/json` output on both sides but uses a small pure-Go codec on WASM. Third-party packages used from `shared/` count too: `pogo dev`, `pogo build`, and `pogo check` print the import chain whenever the client reaches one of these, e.g. `cmd/client -> shared -> github.com/acme/validate -> regexp`. Fix by moving that dependency behind a server-only package or replacing it. Run `pogo build --compiler tinygo --analyze` to see per-package sizes.
@@ -230,6 +270,7 @@ func TestTodosPage(t *testing.T) {
 - **Custom `<head>` / `<html>` / `<body>`**: Use `ServerConfig.Document` (favicons, fonts, CDN scripts, `lang`, theme classes) instead of trying to render those tags from `Layout`, which only controls the inside of `#app`. Always include `d.Head`, `d.App` and `d.Scripts`.
 - **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.
 - **Tailwind**: For production, run the Tailwind CLI from `pogo.json` (`beforeBuild` with `--minify`, `devProcesses` with `--watch`), output to `public/styles.css`, and list it in `Stylesheets`. For prototypes, add the Play CDN script via `ServerConfig.Document` (see `examples/tailwind`). Write class names as full literals in `ui.Class(...)` / `ui.IfItem(...)`; never build them by concatenation, which the CLI cannot detect.
+- **JS interop**: Only touch `jsi` values in effects, event handlers and JS callbacks; `jsi` panics during SSR. Give libraries an empty element (no pogo children) via `jsi.Node(domRef)`. Never call `jsi.Await` / `jsi.Import` directly in a handler or effect (deadlock); start a goroutine. `jsi.ValueOf` converts primitives, slices and string-keyed maps (`jsi.Obj`), not structs. Funcs from `jsi.NewFunc` need `Release()`; prefer `jsi.UseFunc` in components.
 - **Client API docs**: `app.Client` is WASM-only, so use `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`.
 
 ## Verification Checklist

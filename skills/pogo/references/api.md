@@ -132,6 +132,20 @@ srv.Use(func(next http.Handler) http.Handler {
 - `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`) that rejects payloads nested deeper than 1000 levels (64 under TinyGo, whose fixed 64KB stacks would otherwise overflow).
 
+## `github.com/pavelgj/pogo/jsi`
+
+Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` operation panics, except the zero-value predicates (`IsUndefined`, `IsNull`, `Truthy`, `Type`). The hooks are inert during SSR and native uitest (`UseScript` never reports loaded), so ready-gated effects are safe in component tests. `jsi.Available()` reports browser WASM.
+
+- `jsi.Global()`, `jsi.Undefined()`, `jsi.Null()`, `jsi.Node(domRef)` (mounted element or undefined)
+- `jsi.ValueOf(x)`: nil, bool, numbers, string, `Value`, `Func`, slices/arrays, string-keyed maps (nested); structs panic, use `jsi.Obj` (`map[string]any`). Arguments to `Call`/`New`/`Invoke`/`Set` and `Func` return values convert the same way.
+- `jsi.Value`: `.Get(k)`, `.Set(k, x)`, `.Delete(k)`, `.Index(i)`, `.SetIndex(i, x)`, `.Len()`, `.Call(m, args...)`, `.Invoke(args...)`, `.New(args...)`, `.String()`, `.Int()`, `.Float()`, `.Bool()`, `.Type()` (typeof, "null" for null), `.IsUndefined()`, `.IsNull()`, `.Truthy()`, `.Equal(w)`, `.InstanceOf(t)`. The zero `Value` is undefined.
+- `jsi.NewFunc(func(this jsi.Value, args []jsi.Value) any) jsi.Func` (embeds `Value`; call `.Release()`)
+- `jsi.UseFunc(c, fn) jsi.Func`: stable identity, calls the latest `fn`, released on unmount
+- `jsi.UseScript(c, src) (loaded bool, err error)`: one `<script>` per src per page, re-renders on load; failures are not cached
+- `jsi.Await(promise) (jsi.Value, error)`, `jsi.Import(url) (jsi.Value, error)`: block, so call from your own goroutine; rejections are `*jsi.Error`
+- `jsi.Try(func()) error`: JS exceptions as `*jsi.Error` (`.Value` holds the thrown value)
+- js/wasm builds only: `jsi.FromJS(js.Value)`, `v.JS() js.Value` for mixing with `syscall/js`
+
 ## `github.com/pavelgj/pogo/uitest`
 
 - `uitest.Mount(node)` / `uitest.Hydrate(node)` -> `*Screen`

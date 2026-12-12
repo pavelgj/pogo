@@ -13,11 +13,11 @@ Inside this repo, run the CLI from source with `go run . <command>` instead of a
 go test -race ./...
 
 # WASM tests for the packages that have js/wasm code paths
-GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wire/... ./rpc/... ./uitest/...
+GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./wire/... ./rpc/... ./uitest/... ./jsi/...
 
 # Lint
 gofmt -l . && go vet ./...
-GOOS=js GOARCH=wasm go vet ./examples/demo/cmd/client ./examples/tailwind/cmd/client
+GOOS=js GOARCH=wasm go vet ./examples/demo/cmd/client ./examples/tailwind/cmd/client ./examples/chartjs/cmd/client
 
 # Demo app with live reload
 go run . dev --dir ./examples/demo

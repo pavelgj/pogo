@@ -102,6 +102,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 - `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`) registered on both sides from one `app.Routes(...)` list (the server panics at startup on one-sided wiring), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), named global app data for sessions/auth/flags (`app.DefineAppData`, `srv.HandleAppData`, `app.UseAppData`), `app.Redirect` / `app.NotFound` / `app.SafeRedirectPath`, HTTP middleware (`srv.Use`), cookie/header helpers (`app.SetCookie`, `app.SetHeader`), custom 404/error views, a customizable HTML document (`ServerConfig.Document` for `<head>` tags, `<html>`/`<body>` attributes), SSR server (on-disk or embedded `fs.FS` assets), and WASM hydrator.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`. Handlers are hardened by default: JSON-only bodies with a size cap, cross-origin (CSRF) protection, and untyped errors masked outside dev mode.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
+- `jsi`: Typed JavaScript interop for calling third-party libraries from components: `jsi.Value` calls, Go callbacks (`jsi.UseFunc`), script loading (`jsi.UseScript`), ES modules (`jsi.Import`), promises (`jsi.Await`) and JS exceptions as errors (`jsi.Try`). Builds on the server too, so shared components need no build tags.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
 - `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload with in-place CSS hot-swap (component state survives style edits), browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, `beforeBuild` / `devProcesses` hooks for external tools (Tailwind, esbuild, codegen), heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
 
@@ -126,7 +127,7 @@ pogo build --compiler tinygo --analyze     # optimized prod build + per-package 
 pogo build --compiler tinygo --embed       # or: one self-contained binary (WASM, CSS, manifest compiled in)
 ```
 
-[`examples/demo`](examples/demo) is a fuller reference app (routing, loaders, RPC, app data, error views, tests); [`examples/tailwind`](examples/tailwind) shows Tailwind via the CDN. Working on pogo itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
+[`examples/demo`](examples/demo) is a fuller reference app (routing, loaders, RPC, app data, error views, JS interop, tests); [`examples/tailwind`](examples/tailwind) shows Tailwind via the CDN; [`examples/chartjs`](examples/chartjs) wraps Chart.js in a typed Go component. Working on pogo itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Styling with Tailwind
 
@@ -166,6 +167,47 @@ func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
 ```
 
 Either way, write class names out in full (`ui.IfItem(active, ui.Class("ring-2 ring-sky-500"))`, not `"ring-" + color`): the CLI only finds literal strings in source.
+
+## Using JavaScript libraries
+
+`pogo/jsi` wraps `syscall/js` for calling third-party JS from shared components. Render an empty element, hand it to the library in an effect and pass Go callbacks with `jsi.UseFunc`:
+
+```go
+func Chart(c *ui.Ctx, p ChartProps) ui.Node {
+	box := c.UseDOMRef()
+	ready, _ := jsi.UseScript(c, "/public/vendor/chart.js") // one tag per page, re-renders on load
+	onPick := jsi.UseFunc(c, func(_ jsi.Value, args []jsi.Value) any {
+		p.OnPick(args[0].Get("index").Int()) // JS calls back into Go
+		return nil
+	})
+
+	c.UseEffect(func() func() {
+		if !ready {
+			return nil
+		}
+		chart := jsi.Global().Get("Chart").New(jsi.Node(box), jsi.Obj{"data": p.Points, "onPick": onPick})
+		return func() { chart.Call("destroy") }
+	}, ready)
+
+	return ui.Div(ui.AttachRef(box)) // empty: the library owns its children
+}
+```
+
+Promise-based APIs and ES modules block until JS settles, so call them from a goroutine (blocking inside an event handler or effect deadlocks the WASM runtime):
+
+```go
+go func() {
+	mod, err := jsi.Import("/public/vendor/format.mjs")
+	if err != nil {
+		setErr(err)
+		return
+	}
+	s, err := jsi.Await(mod.Call("formatTotal", 1234.5, "EUR")) // rejections come back as *jsi.Error
+	...
+}()
+```
+
+The package compiles on the server, where every call panics: effects and handlers never run during SSR, so a panic means interop code ended up in the render path. In native `uitest` the hooks stay inert (`UseScript` never reports loaded), so ready-gated effects never touch JS. See the Interop page in [`examples/demo`](examples/demo/shared/interop.go), and [`examples/chartjs`](examples/chartjs) for a complete wrapper around Chart.js from its CDN.
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)
 
