@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pavelgj/pogo/rpc"
@@ -36,6 +37,10 @@ type ServerConfig struct {
 	DevMode      bool
 	NotFoundView func(c *ui.Ctx, path string) ui.Node
 	ErrorView    func(c *ui.Ctx, status int, msg string) ui.Node
+	// Routes, when set, is the app's full route list (see app.Routes). The server then
+	// panics on HandleRoute for an unlisted route, and from Handler/ListenAndServe if a
+	// listed route has no HandleRoute, catching one-sided wiring at startup.
+	Routes []Route
 }
 
 type paramsCtxKey struct{}
@@ -170,7 +175,9 @@ func (s *Server) Use(mw func(http.Handler) http.Handler) {
 func (s *Server) Mux() *http.ServeMux { return s.mux }
 
 // Handler returns the server's root http.Handler with all registered middleware applied.
+// It panics if ServerConfig.Routes lists a route that has no HandleRoute.
 func (s *Server) Handler() http.Handler {
+	s.checkRouteCoverage()
 	var h http.Handler = s.mux
 	for i := len(s.middlewares) - 1; i >= 0; i-- {
 		h = s.middlewares[i](h)
@@ -178,8 +185,18 @@ func (s *Server) Handler() http.Handler {
 	return h
 }
 
-// HandleRoute registers an SSR page route and its typed server loader.
+// HandleRoute registers an SSR page route and its typed server loader. load may be nil
+// for routes without props.
 func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Context, *http.Request) (P, error)) {
+	pattern := cleanPath(route.Pattern)
+	for _, r := range s.routes {
+		if cleanPath(r.pattern) == pattern {
+			panic("pogo: HandleRoute called twice for " + pattern)
+		}
+	}
+	if s.cfg.Routes != nil && !slices.ContainsFunc(s.cfg.Routes, func(r Route) bool { return cleanPath(r.entry().pattern) == pattern }) {
+		panic("pogo: HandleRoute(" + pattern + "): route is missing from ServerConfig.Routes, so the client would not know it; add it to your app.Routes list")
+	}
 	s.routes = append(s.routes, serverRoute{
 		pattern: route.Pattern,
 		title:   route.Title,
@@ -207,6 +224,32 @@ func (s *Server) HandleRoute[P any](route RouteSpec[P], load func(context.Contex
 			return raw, head, ui.C(route.View, props), nil
 		},
 	})
+}
+
+// checkRouteCoverage panics if ServerConfig.Routes lists routes without a HandleRoute.
+func (s *Server) checkRouteCoverage() {
+	var missing []string
+	for _, r := range s.cfg.Routes {
+		pattern := cleanPath(r.entry().pattern)
+		if !slices.ContainsFunc(s.routes, func(sr serverRoute) bool { return cleanPath(sr.pattern) == pattern }) {
+			missing = append(missing, pattern)
+		}
+	}
+	if len(missing) > 0 {
+		panic("pogo: ServerConfig.Routes lists routes with no srv.HandleRoute (use a nil loader for prop-less pages): " + strings.Join(missing, ", "))
+	}
+}
+
+// routePatterns is the dev-mode route list sent to the client for its coverage check.
+func (s *Server) routePatterns() []string {
+	if !s.cfg.DevMode {
+		return nil
+	}
+	out := make([]string, len(s.routes))
+	for i, r := range s.routes {
+		out[i] = r.pattern
+	}
+	return out
 }
 
 // HandleAppData registers a global server loader whose typed value is provided to
@@ -397,6 +440,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		Params:   params,
 		Props:    rawProps,
 		AppData:  appDataJSON,
+		Routes:   s.routePatterns(),
 	}
 	dataJSON, err := json.Marshal(pageData)
 	if err != nil {
@@ -461,7 +505,8 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	}, rootContent)
 
 	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
-	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head, AppData: appDataJSON}
+	// Status/Error let the client hydrate the same error view instead of the route's page.
+	pageData := PageData{Path: path, RawQuery: rawQuery, Title: head.Title, Head: head, AppData: appDataJSON, Status: status, Error: msg, Routes: s.routePatterns()}
 	dataJSON, _ := json.Marshal(pageData)
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
@@ -587,20 +632,22 @@ const devLiveReloadScript = `<script>
 (function() {
   const es = new EventSource("/_pogo/events");
   let overlay = null;
-  function showError(msg) {
+  function showError(title, msg) {
     if (!overlay) {
       overlay = document.createElement("pre");
       overlay.id = "__pogo_err_overlay";
       overlay.style.cssText = "position:fixed;inset:0;margin:0;padding:24px;background:rgba(15,17,21,0.96);color:#f87171;font:14px/1.5 ui-monospace,SFMono-Regular,monospace;overflow:auto;z-index:99999;white-space:pre-wrap;";
       document.body.appendChild(overlay);
     }
-    overlay.textContent = "pogo build error:\n\n" + msg;
+    overlay.textContent = title + ":\n\n" + msg;
   }
+  // Lets the WASM client surface wiring mistakes (e.g. unregistered routes) loudly in dev.
+  window.__pogoDevError = function(msg) { showError("pogo error", msg); };
   es.addEventListener("reload", function() {
     window.location.reload();
   });
   es.addEventListener("build_error", function(e) {
-    showError(e.data);
+    showError("pogo build error", e.data);
   });
 })();
 </script>

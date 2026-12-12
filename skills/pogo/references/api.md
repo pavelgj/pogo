@@ -35,6 +35,16 @@
 ## `github.com/pavelgj/pogo/app`
 
 - `app.DefineRoute(pattern, title, viewFn)` -> `RouteSpec[P]` (supports `:param` segments)
+- `app.Routes(routes...)` -> `[]Route`: the route list shared by `client.Register(routes...)` and `ServerConfig.Routes`. Panics on duplicate patterns. With `ServerConfig.Routes` set, `srv.HandleRoute` panics for an unlisted route and `srv.Handler()`/`ListenAndServe()` panics if a listed route has no handler (pass a nil loader for prop-less pages).
+
+```go
+var Routes = app.Routes(HomeRoute, TodosRoute, TodoDetailRoute) // shared/routes.go
+
+srv := app.NewServer(app.ServerConfig{Layout: shared.Layout, Routes: shared.Routes})
+client.Register(shared.Routes...)
+```
+
+- Client safety net for routes the server serves but the client lacks: a console error (plus the overlay under `pogo dev`, which also diffs the full route lists on load), no hydration on that page (SSR markup stays intact), and a full page load instead of SPA navigation. SSR error pages carry `Status`/`Error` in the payload, so the client hydrates the same error view.
 - `route.WithHead(func(P) app.Head)` (`Head{Title, Description, Meta}`). `Meta` keys prefixed `og:`, `article:`, `profile:`, `fb:` render as `<meta property=...>`, others as `<meta name=...>`; client navigation replaces them.
 - `app.Link(href, items...)` (passes through modifier clicks, non-left clicks, and external URLs)
 - `app.UseRouter(c)` -> `RouterState{Path, RawQuery, Query, Params, Loading, Navigate, Replace, Reload}` + `.QueryParam(key)`. Outside a Client (SSR, uitest) `Navigate`/`Replace`/`Reload` are no-ops; to assert on navigation in tests, provide your own state:
@@ -59,8 +69,8 @@ client.RegisterAppData(SessionData)
 client.RegisterAppData(FlagsData)
 ```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
-- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
-- Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(route)`, `client.Hydrate("#app")`
+- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView, Routes})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
+- Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(routes...)`, `client.Hydrate("#app")`
 - Client docs only show up under the WASM build: `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`
 
 ```go

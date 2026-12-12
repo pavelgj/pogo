@@ -85,6 +85,55 @@ func (r RouteSpec[P]) WithHead(fn func(P) Head) RouteSpec[P] {
 	return r
 }
 
+// Route is any RouteSpec with its prop type erased, so routes with different props can
+// share one list. It is sealed: only RouteSpec implements it.
+type Route interface {
+	entry() routeEntry
+}
+
+// routeEntry is the type-erased form of a RouteSpec used by the WASM router.
+type routeEntry struct {
+	pattern string
+	title   string
+	render  func(props wire.RawMessage) (ui.Node, error)
+}
+
+func (r RouteSpec[P]) entry() routeEntry {
+	return routeEntry{
+		pattern: r.Pattern,
+		title:   r.Title,
+		render: func(raw wire.RawMessage) (ui.Node, error) {
+			var props P
+			if len(raw) > 0 {
+				if err := wire.Unmarshal(raw, &props); err != nil {
+					return ui.Empty(), fmt.Errorf("decode route props for %s: %w", r.Pattern, err)
+				}
+			}
+			return ui.C(r.View, props), nil
+		},
+	}
+}
+
+// Routes lists every page route of an app in one place. Give the same list to both
+// sides so a route can't end up wired on only one of them:
+//
+//	var Routes = app.Routes(HomeRoute, TodosRoute) // shared
+//	client.Register(shared.Routes...)              // client
+//	app.NewServer(app.ServerConfig{Routes: shared.Routes}) // server: validates HandleRoute coverage
+//
+// Duplicate patterns panic.
+func Routes(routes ...Route) []Route {
+	seen := make(map[string]bool, len(routes))
+	for _, r := range routes {
+		p := cleanPath(r.entry().pattern)
+		if seen[p] {
+			panic("pogo: app.Routes lists " + p + " twice")
+		}
+		seen[p] = true
+	}
+	return routes
+}
+
 // AppDataSpec defines typed global data (such as the signed-in user) loaded on
 // every SSR request and client-side navigation and shared with Layout and all pages.
 // An app can define several specs; each is keyed by its name in the page payload.
@@ -211,10 +260,14 @@ type PageData struct {
 	// AppData holds each AppDataSpec value keyed by spec name.
 	AppData  map[string]wire.RawMessage `json:"appData,omitempty"`
 	Redirect string                     `json:"redirect,omitempty"`
-	// Status and Error describe a failed /_pogo/data load (404, StatusError, ...). AppData
+	// Status and Error describe a failed load (404, StatusError, ...), both for SSR error
+	// pages and /_pogo/data. AppData
 	// is still populated so the client renders its error view with fresh global data.
 	Status int    `json:"status,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Routes lists the server's route patterns. Only sent with SSR pages in dev mode, so
+	// the client can report routes it was never given.
+	Routes []string `json:"routes,omitempty"`
 }
 
 // Manifest describes hashed assets emitted by `pogo build`.

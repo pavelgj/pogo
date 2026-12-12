@@ -56,6 +56,11 @@ var (
 	AboutRoute = app.DefineRoute("/about", "About - pogo", AboutPage)
 )
 
+// Routes is the single list both sides register from: the client router via
+// client.Register(Routes...) and the server via ServerConfig.Routes, which panics at
+// startup if any listed route lacks a srv.HandleRoute.
+var Routes = app.Routes(HomeRoute, TodosRoute, TodoDetailRoute, AboutRoute)
+
 // Typed RPC endpoints shared between server handlers and client fetch calls.
 type CreateTodoReq struct {
 	Title string `json:"title"`

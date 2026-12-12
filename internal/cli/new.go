@@ -109,6 +109,10 @@ type HomeProps struct {
 }
 
 var HomeRoute = app.DefineRoute("/", "Home", HomePage)
+
+// Routes is shared by client.Register and ServerConfig.Routes so the two sides
+// cannot drift; the server panics at startup if a listed route has no HandleRoute.
+var Routes = app.Routes(HomeRoute)
 `,
 		"shared/home.go": `package shared
 
@@ -165,6 +169,7 @@ func main() {
 	srv := app.NewServer(app.ServerConfig{
 		Layout:      shared.Layout,
 		Stylesheets: []string{"/public/styles.css"},
+		Routes:      shared.Routes,
 	})
 	srv.HandleRoute(shared.HomeRoute, func(ctx context.Context, r *http.Request) (shared.HomeProps, error) {
 		return shared.HomeProps{Greeting: "Welcome to pogo"}, nil
@@ -183,7 +188,7 @@ import (
 
 func main() {
 	client := app.NewClient(shared.Layout)
-	client.Register(shared.HomeRoute)
+	client.Register(shared.Routes...)
 	client.Hydrate("#app")
 }
 `, mod),

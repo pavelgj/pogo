@@ -2,6 +2,67 @@
 
 A 100% Go full-stack web framework (React + Next.js + Vite ergonomics, zero Node/JS build tooling). Designed for Go 1.27+ generic methods and TinyGo 0.42+ production WASM bundles.
 
+```go
+// shared/app.go: compiled into both the server and the WASM client.
+type Post struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Likes int    `json:"likes"`
+}
+
+type LikeReq struct {
+	ID string `json:"id"`
+}
+
+var (
+	PostRoute = app.DefineRoute("/posts/:id", "Post", PostPage)
+	LikeRPC   = rpc.Define[LikeReq, Post]("POST", "/api/like")
+	Routes    = app.Routes(PostRoute)
+)
+
+func PostPage(c *ui.Ctx, p Post) ui.Node {
+	post, setPost := c.UseState(p)
+	like := rpc.UseMutation(c, LikeRPC)
+	return ui.Article(
+		ui.H1(ui.Text(post.Title)),
+		ui.Button(
+			ui.Disabled(like.Pending),
+			ui.OnClick(func() { like.Run(LikeReq{ID: post.ID}, setPost) }),
+			ui.Textf("Like (%d)", post.Likes),
+		),
+	)
+}
+```
+
+```go
+// cmd/server/main.go: SSR with typed loaders, then the client hydrates.
+srv := app.NewServer(app.ServerConfig{Routes: shared.Routes})
+srv.HandleRoute(shared.PostRoute, func(ctx context.Context, r *http.Request) (shared.Post, error) {
+	return db.Get(app.Param(r, "id"))
+})
+srv.HandleRPC(shared.LikeRPC, func(ctx context.Context, req shared.LikeReq) (shared.Post, error) {
+	return db.Like(req.ID)
+})
+log.Fatal(srv.ListenAndServe())
+
+// cmd/client/main.go (//go:build js && wasm)
+client := app.NewClient(nil) // optional shared layout
+client.Register(shared.Routes...)
+client.Hydrate("#app")
+```
+
+```go
+// shared/app_test.go: plain `go test`, no browser.
+func TestLike(t *testing.T) {
+	rpc.Mock(t, LikeRPC, func(_ context.Context, req LikeReq) (Post, error) {
+		return Post{ID: req.ID, Title: "Hello", Likes: 1}, nil
+	})
+	screen := uitest.Hydrate(ui.C(PostPage, Post{ID: "1", Title: "Hello"}))
+	screen.ByTag("button").Click()
+	screen.ByText("Like (1)") // panics if missing
+}
+```
+
 ## Agent Skill
 
 Building with an AI coding agent? Install the [pogo skill](skills/pogo/SKILL.md):
@@ -38,7 +99,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 ## Packages
 
 - `ui`: Typed HTML & SVG VDOM builders, stateful components, Go 1.27 generic hook methods (`c.UseState`, `c.UseStateFunc`, `c.UseMemo`, `c.UseRef`, `c.UseDOMRef`, `c.UseEffect`, `c.UseContext`), `ErrorBoundary`, `UnsafeHTML`, LIS keyed reconciler, SSR HTML renderer, and delegated `js/wasm` DOM host.
-- `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), named global app data for sessions/auth/flags (`app.DefineAppData`, `srv.HandleAppData`, `app.UseAppData`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), cookie/header helpers (`app.SetCookie`, `app.SetHeader`), custom 404/error views, SSR server (on-disk or embedded `fs.FS` assets), and WASM hydrator.
+- `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`) registered on both sides from one `app.Routes(...)` list (the server panics at startup on one-sided wiring), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), named global app data for sessions/auth/flags (`app.DefineAppData`, `srv.HandleAppData`, `app.UseAppData`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), cookie/header helpers (`app.SetCookie`, `app.SetHeader`), custom 404/error views, SSR server (on-disk or embedded `fs.FS` assets), and WASM hydrator.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.

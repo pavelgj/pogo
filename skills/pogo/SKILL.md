@@ -89,6 +89,9 @@ var TodoDetailRoute = app.DefineRoute("/todos/:id", "Todo", TodoDetailPage).
 		return app.Head{Title: p.Item.Title, Description: "Todo #" + p.Item.ID}
 	})
 
+// One list for both sides: client.Register(Routes...) and ServerConfig.Routes.
+var Routes = app.Routes(TodosRoute, TodoDetailRoute)
+
 var CreateTodoRPC = rpc.Define[CreateTodoReq, Todo]("POST", "/api/todos")
 ```
 
@@ -137,6 +140,7 @@ srv := app.NewServer(app.ServerConfig{
 	Layout:       shared.Layout,
 	Stylesheets:  []string{"/public/styles.css"},
 	NotFoundView: shared.NotFoundPage,
+	Routes:       shared.Routes, // startup panic if a listed route has no HandleRoute
 })
 srv.Use(myMiddleware)
 
@@ -173,8 +177,7 @@ import (
 func main() {
 	client := app.NewClient(shared.Layout)
 	client.SetNotFoundView(shared.NotFoundPage)
-	client.Register(shared.TodosRoute)
-	client.Register(shared.TodoDetailRoute)
+	client.Register(shared.Routes...)
 	client.Hydrate("#app") // blocks forever to service browser events
 }
 ```
@@ -217,7 +220,7 @@ func TestTodosPage(t *testing.T) {
 - **Avoid stale closures in async updates**: Prefer `c.UseStateFunc(initial)` over `c.UseState(initial)` when updating slices/structs from goroutines or RPC callbacks.
 - **`UseEffect` default behavior**: `c.UseEffect(fn)` with no deps runs **once on mount** (cleanup on unmount). Pass deps `c.UseEffect(fn, a, b)` to re-run on change, or use `c.UseEffectAlways(fn)` for every render.
 - **Key dynamic lists**: `ui.Map(...)` returns a `ui.Node`, so pass it as a child (`ui.Ul(ui.Map(items, func(it Todo, _ int) ui.Node { return ui.Li(ui.Key(it.ID), ui.Text(it.Title)) }))`). Always attach `ui.Key(id)` (inside an element) or `ui.Keyed(id, node)` (around a component).
-- **Register routes on both sides**: Every route added to `srv.HandleRoute` in `cmd/server/main.go` must also be registered via `client.Register` in `cmd/client/main.go`.
+- **Register routes from one list**: Add new routes to `shared.Routes` (`app.Routes(...)`), which feeds both `client.Register(shared.Routes...)` and `ServerConfig.Routes`, then add the `srv.HandleRoute` (nil loader for prop-less pages). The server panics at startup if the list and the handlers disagree. If a route still reaches the browser unregistered, the client logs an error (and shows the dev overlay), keeps the SSR markup instead of hydrating, and falls back to a full page load on navigation.
 - **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.
 - **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime. Don't set `"panic": "trap"` in `pogo.json` if you rely on this (trap disables `recover()` in TinyGo builds).
 - **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.

@@ -95,6 +95,7 @@ func main() {
 		Layout:       shared.Layout,
 		Stylesheets:  []string{"/public/styles.css"},
 		NotFoundView: shared.NotFoundPage,
+		Routes:       shared.Routes,
 	})
 
 	srv.Use(func(next http.Handler) http.Handler {

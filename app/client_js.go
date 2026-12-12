@@ -13,12 +13,6 @@ import (
 	"github.com/pavelgj/pogo/wire"
 )
 
-type clientRoute struct {
-	pattern string
-	title   string
-	render  func(props wire.RawMessage) (ui.Node, error)
-}
-
 type navMode uint8
 
 const (
@@ -31,7 +25,7 @@ const (
 // Client manages SSR hydration and client-side routing inside the browser WASM runtime.
 type Client struct {
 	layout       LayoutFunc
-	routes       []clientRoute
+	routes       []routeEntry
 	appData      []clientAppData
 	notFoundView func(c *ui.Ctx, path string) ui.Node
 	errorView    func(c *ui.Ctx, status int, msg string) ui.Node
@@ -84,21 +78,45 @@ func (c *Client) RegisterAppData[T any](spec AppDataSpec[T]) {
 	}})
 }
 
-// Register adds a shared RouteSpec to the client-side router.
-func (c *Client) Register[P any](route RouteSpec[P]) {
-	c.routes = append(c.routes, clientRoute{
-		pattern: route.Pattern,
-		title:   route.Title,
-		render: func(raw wire.RawMessage) (ui.Node, error) {
-			var props P
-			if len(raw) > 0 {
-				if err := wire.Unmarshal(raw, &props); err != nil {
-					return ui.Empty(), fmt.Errorf("decode route props for %s: %w", route.Pattern, err)
-				}
-			}
-			return ui.C(route.View, props), nil
-		},
-	})
+// Register adds shared routes to the client-side router. Prefer passing the app's whole
+// route list (client.Register(shared.Routes...)) so it can't drift from the server.
+func (c *Client) Register(routes ...Route) {
+	for _, r := range routes {
+		e := r.entry()
+		if c.hasPattern(e.pattern) {
+			panic("pogo: client.Register called twice for " + e.pattern)
+		}
+		c.routes = append(c.routes, e)
+	}
+}
+
+func (c *Client) hasPattern(pattern string) bool {
+	p := cleanPath(pattern)
+	for _, r := range c.routes {
+		if cleanPath(r.pattern) == p {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) matchRoute(path string) *routeEntry {
+	for i := range c.routes {
+		if _, ok := MatchPattern(c.routes[i].pattern, path); ok {
+			return &c.routes[i]
+		}
+	}
+	return nil
+}
+
+// reportMissingRoutes flags routes the server handles but the client was never given. It
+// logs to the console and, in dev mode, shows the error overlay.
+func reportMissingRoutes(paths ...string) {
+	msg := "pogo: the server handles " + strings.Join(paths, ", ") + " but no client route matches. Register routes on the client, ideally via a shared list: client.Register(shared.Routes...). Until then these pages fall back to full page loads."
+	consoleError(msg)
+	if fn := js.Global().Get("__pogoDevError"); fn.Type() == js.TypeFunction {
+		fn.Invoke(msg)
+	}
 }
 
 // Hydrate reads the server-embedded __POGO_DATA__ payload, hydrates the SSR DOM inside
@@ -116,6 +134,29 @@ func (c *Client) Hydrate(selector string) {
 		loc := js.Global().Get("location")
 		c.current.Path = cleanPath(loc.Get("pathname").String())
 		c.current.RawQuery = strings.TrimPrefix(loc.Get("search").String(), "?")
+	}
+	// Dev mode: the server sends its route list so missing client routes show up on the
+	// first page load, not only when someone navigates to them.
+	var missing []string
+	for _, p := range c.current.Routes {
+		if !c.hasPattern(p) {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		reportMissingRoutes(missing...)
+	}
+	if c.current.Status != 0 {
+		// SSR rendered an error page; hydrate the matching error view, not the route's page.
+		c.navErr, c.navErrMsg = c.current.Status, c.current.Error
+	} else if c.matchRoute(c.current.Path) == nil {
+		// The server rendered a real page the client can't reproduce. Hydrating would
+		// replace it with the client's 404 view, so leave the SSR HTML static instead;
+		// links on it then work as plain full page loads.
+		if len(c.current.Routes) == 0 {
+			reportMissingRoutes(c.current.Path)
+		}
+		return
 	}
 
 	root := c.buildTree()
@@ -291,6 +332,19 @@ func (c *Client) navigate(rawURL string, mode navMode) {
 			c.loading = false
 			c.mu.Unlock()
 			c.navigate(next.Redirect, navReplace)
+			return
+		}
+
+		if c.matchRoute(next.Path) == nil {
+			// The server served data for a page this client can't render; let the browser
+			// load it for real. Push keeps history semantics; others replace the entry.
+			reportMissingRoutes(next.Path)
+			loc := js.Global().Get("location")
+			if mode == navPush {
+				loc.Call("assign", fullTarget)
+			} else {
+				loc.Call("replace", fullTarget)
+			}
 			return
 		}
 
