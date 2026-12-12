@@ -42,7 +42,7 @@ go tool pogo <command>
 
 Every subcommand supports `-h`.
 
-(Inside a local clone of the `pogo` repository itself, use `go run . <command>`.)
+(Inside a local clone of the `pogo` repository itself, use `go run . <command>`; see `CONTRIBUTING.md`.)
 
 Common commands (shown with `pogo`; substitute `go run github.com/pavelgj/pogo@latest` if not installed):
 

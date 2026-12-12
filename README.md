@@ -46,37 +46,25 @@ Or copy `skills/pogo/` into your agent's skills directory.
 
 ## Quickstart
 
-Try it without installing anything (requires Go 1.27+):
-
-```bash
-go run github.com/pavelgj/pogo@latest new my-app
-cd my-app
-go run github.com/pavelgj/pogo@latest dev
-```
-
-Or install the `pogo` CLI globally:
+Requires Go 1.27+. Install the CLI (or skip this and use `go run github.com/pavelgj/pogo@latest <command>`):
 
 ```bash
 go install github.com/pavelgj/pogo@latest
 ```
 
-From a local clone of this repo:
-
 ```bash
-# Run all pure-Go unit, component, hydration, and mocked-RPC tests
-go run . test -v ./...
+pogo new my-app && cd my-app
+pogo dev                                   # live reload at http://localhost:3000 (~170ms rebuilds)
+pogo test ./...                            # pure-Go component, SSR, hydration, and mocked-RPC tests
+pogo check                                 # fail if the client bundle pulls in heavy packages
 
-# Start the demo dev server (uses standard Go for ~170ms warm WASM rebuilds)
-go run . dev --dir ./examples/demo
-# open http://localhost:3000
+pogo build --compiler tinygo --analyze     # optimized prod build + per-package size breakdown
+./dist/server
 
-# Build an optimized production bundle with TinyGo and inspect package sizes
-go run . build --dir ./examples/demo --compiler tinygo --analyze
-./examples/demo/dist/server
-
-# Or ship a single self-contained binary (WASM, CSS, manifest compiled in)
-go run . build --dir ./examples/demo --compiler tinygo --embed
+pogo build --compiler tinygo --embed       # or: one self-contained binary (WASM, CSS, manifest compiled in)
 ```
+
+[`examples/demo`](examples/demo) is a fuller reference app (routing, loaders, RPC, app data, error views, tests). Working on pogo itself? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)
 
