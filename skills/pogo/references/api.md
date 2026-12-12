@@ -101,7 +101,7 @@ srv.Use(func(next http.Handler) http.Handler {
 })
 ```
 
-- Static files: `/public/<file>` serves the original with `Cache-Control: no-cache`. Prod builds also emit content-hashed copies served as `immutable`; reach them through `ServerConfig.Stylesheets` (rewritten automatically) rather than hardcoding hashed names.
+- Static files: `/public/<file>` serves the original with `Cache-Control: no-cache`. Prod builds also emit content-hashed copies served as `immutable`; reach them through `ServerConfig.Stylesheets` (rewritten automatically) rather than hardcoding hashed names. Dotfiles and dot-directories (`.DS_Store`, `.env`, `.git/`) are never shipped by `pogo build` and are 404 in dev and prod; `.well-known/` is the exception.
 
 ## `github.com/pavelgj/pogo/rpc` & `wire`
 
@@ -146,7 +146,7 @@ For the Tailwind example above, `styles/app.css` is `@import "tailwindcss"; @sou
 
 `panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
 
-`maxWasmGzip` fails `pogo build` when the gzipped client bundle exceeds the budget (gzip, not brotli, because pogo always produces it). Pair it with `pogo check` in CI.
+`maxWasmGzip` fails `pogo build` when the gzipped client bundle exceeds the budget (gzip, not brotli, because pogo always produces it). The check runs before the server is linked and removes `dist/`, so a failed build never leaves a runnable `dist/server`. Pair it with `pogo check` in CI.
 
 `embed` (or `pogo build --embed`) compiles manifest, WASM, and `public/` into the server binary, so `dist/` contains just `server`. Assets are staged in `<server pkg>/_pogo_embed/` during the build (gitignored) and the glue code is injected with `go build -overlay`; no generated files are left in the source tree.
 

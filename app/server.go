@@ -531,6 +531,19 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	_, _ = w.Write(doc)
 }
 
+// hiddenPublicPath reports whether any segment of p is a dotfile or dot-directory
+// (.DS_Store, .env, .git/...). Those are 404 even if present on disk, which matters
+// in dev and for dists built before pogo build started skipping them. .well-known
+// is allowed since it exists to be served.
+func hiddenPublicPath(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if strings.HasPrefix(seg, ".") && seg != ".well-known" {
+			return true
+		}
+	}
+	return false
+}
+
 // publicHandler serves /public/*. Production builds ship each file twice: the
 // content-hashed copy (from manifest.AssetMap, cached forever) and the original
 // name (for URLs hardcoded in components or CSS, revalidated on each use).
@@ -549,6 +562,10 @@ func (s *Server) publicHandler() http.Handler {
 		hashed[h] = true
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hiddenPublicPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
 		if hashed[r.URL.Path] {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {

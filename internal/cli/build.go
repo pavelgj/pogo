@@ -85,6 +85,26 @@ func runBuildCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg.MaxWasmGzip != "" {
+		// Checked before the server is linked: a failed budget must not leave a
+		// runnable dist/server behind for Makefiles/CI to mistake for a fresh build.
+		limit, err := parseSize(cfg.MaxWasmGzip)
+		if err != nil {
+			return err
+		}
+		if wasmGzSize > limit {
+			if err := os.RemoveAll(outDir); err != nil {
+				return err
+			}
+			if *analyze {
+				if err := analyzeWASM(absDir, cfg); err != nil {
+					fmt.Fprintf(os.Stderr, "analyze warning: %v\n", err)
+				}
+				fmt.Println()
+			}
+			return fmt.Errorf("client bundle is %s gzipped, over the maxWasmGzip budget of %s (run with --compiler tinygo --analyze to see what grew)", formatBytes(wasmGzSize), formatBytes(limit))
+		}
+	}
 	wasmBrSize := brotliFileIfAvailable(wasmFinal, wasmFinal+".br")
 
 	// 2. Copy and content-hash wasm_exec.js.
@@ -169,23 +189,24 @@ func runBuildCmd(args []string) error {
 			fmt.Fprintf(os.Stderr, "analyze warning: %v\n", err)
 		}
 	}
-	if cfg.MaxWasmGzip != "" {
-		// Checked last so the size table and analysis are visible when it fails.
-		limit, err := parseSize(cfg.MaxWasmGzip)
-		if err != nil {
-			return err
-		}
-		if wasmGzSize > limit {
-			return fmt.Errorf("client bundle is %s gzipped, over the maxWasmGzip budget of %s (run with --compiler tinygo --analyze to see what grew)", formatBytes(wasmGzSize), formatBytes(limit))
-		}
-	}
 	return nil
 }
 
+// copyHashedPublic skips dotfiles and dot-directories (.DS_Store, .env, .git) so they
+// are never shipped; .well-known is the one dot-directory that is meant to be public.
 func copyHashedPublic(srcRoot, dstRoot string, assetMap map[string]string) error {
 	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if path != srcRoot && strings.HasPrefix(d.Name(), ".") && !(d.IsDir() && d.Name() == ".well-known") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
 		}
 		rel, err := filepath.Rel(srcRoot, path)
 		if err != nil {
