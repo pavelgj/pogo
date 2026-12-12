@@ -412,7 +412,7 @@ func isWatchedFile(name string) bool {
 		return true
 	}
 	switch filepath.Ext(name) {
-	case ".go", ".css", ".html", ".svg", ".js":
+	case ".go", ".css", ".html", ".svg", ".js", ".mjs":
 		return true
 	default:
 		return false
