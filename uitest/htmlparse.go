@@ -95,6 +95,12 @@ func parseSSRHTML(container *memNode, src string) {
 				i += 2
 				break
 			}
+			if src[i] == '/' {
+				// Stray '/' inside a tag (`<div / class="x">`): browsers
+				// ignore it, and not consuming it here would loop forever.
+				i++
+				continue
+			}
 
 			nameStart := i
 			for i < n && src[i] != '=' && src[i] != '>' && src[i] != '/' && !isSpace(src[i]) {

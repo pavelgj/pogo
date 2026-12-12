@@ -417,6 +417,8 @@ func (e *encoder) structValue(rv reflect.Value) error {
 
 // fieldByIndex walks an embedded field path. With alloc=false a nil embedded
 // pointer means the field is absent; with alloc=true it gets allocated.
+//
+//go:noinline
 func fieldByIndex(rv reflect.Value, index []int, alloc bool) (reflect.Value, bool) {
 	for i, x := range index {
 		if i > 0 && rv.Kind() == reflect.Pointer {
@@ -672,8 +674,9 @@ func decode(data []byte, dst any) error {
 }
 
 type decoder struct {
-	data []byte
-	pos  int
+	data  []byte
+	pos   int
+	depth int
 }
 
 func (d *decoder) syntaxErr(msg string) error {
@@ -731,69 +734,92 @@ func (d *decoder) literal(lit string) error {
 	return nil
 }
 
-// skipValue consumes one JSON value, validating its syntax.
+// skipValue consumes one JSON value, validating its syntax and nesting depth.
+// It is iterative (open containers live on an explicit stack) so validation
+// never recurses, however deep the input.
 func (d *decoder) skipValue() error {
+	var buf [32]byte
+	open := buf[:0] // closing delimiters of the containers we are inside
+	for {
+		c, err := d.peek()
+		if err != nil {
+			return err
+		}
+		switch c {
+		case '{', '[':
+			if len(open) >= maxDepth {
+				return d.syntaxErr("exceeded max depth")
+			}
+			end := byte('}')
+			if c == '[' {
+				end = ']'
+			}
+			empty, err := d.openList(end)
+			if err != nil {
+				return err
+			}
+			if !empty {
+				open = append(open, end)
+				if end == '}' {
+					if err := d.skipKey(); err != nil {
+						return err
+					}
+				}
+				continue // parse the first member
+			}
+		case '"':
+			if _, err := d.readString(); err != nil {
+				return err
+			}
+		case 't':
+			err = d.literal("true")
+		case 'f':
+			err = d.literal("false")
+		case 'n':
+			err = d.literal("null")
+		default:
+			_, err = d.readNumber()
+		}
+		if err != nil {
+			return err
+		}
+		// A value just ended: close finished containers, or move on to the
+		// next member of the innermost one.
+		for {
+			if len(open) == 0 {
+				return nil
+			}
+			end := open[len(open)-1]
+			done, err := d.listNext(end)
+			if err != nil {
+				return err
+			}
+			if !done {
+				if end == '}' {
+					if err := d.skipKey(); err != nil {
+						return err
+					}
+				}
+				break
+			}
+			open = open[:len(open)-1]
+		}
+	}
+}
+
+// skipKey consumes `"key":` inside an object.
+func (d *decoder) skipKey() error {
 	c, err := d.peek()
 	if err != nil {
 		return err
 	}
-	switch c {
-	case '{':
-		d.pos++
-		if c, err := d.peek(); err != nil {
-			return err
-		} else if c == '}' {
-			d.pos++
-			return nil
-		}
-		for {
-			if c, err := d.peek(); err != nil {
-				return err
-			} else if c != '"' {
-				return d.syntaxErr("invalid character " + quoteChar(c) + " looking for beginning of object key string")
-			}
-			if _, err := d.readString(); err != nil {
-				return err
-			}
-			if err := d.expect(':'); err != nil {
-				return err
-			}
-			if err := d.skipValue(); err != nil {
-				return err
-			}
-			if done, err := d.listNext('}'); err != nil || done {
-				return err
-			}
-		}
-	case '[':
-		d.pos++
-		if c, err := d.peek(); err != nil {
-			return err
-		} else if c == ']' {
-			d.pos++
-			return nil
-		}
-		for {
-			if err := d.skipValue(); err != nil {
-				return err
-			}
-			if done, err := d.listNext(']'); err != nil || done {
-				return err
-			}
-		}
-	case '"':
-		_, err := d.readString()
-		return err
-	case 't':
-		return d.literal("true")
-	case 'f':
-		return d.literal("false")
-	case 'n':
-		return d.literal("null")
-	default:
-		_, err := d.readNumber()
+	if c != '"' {
+		return d.syntaxErr("invalid character " + quoteChar(c) + " looking for beginning of object key string")
+	}
+	if _, err := d.readString(); err != nil {
 		return err
 	}
+	return d.expect(':')
 }
 
 // listNext consumes ',' (returns false) or the closing delimiter (returns true).
@@ -1001,44 +1027,69 @@ func typeErr(value string, rv reflect.Value) error {
 	return &typeError{value: value, typ: rv.Type().String()}
 }
 
+// The decode functions below recurse once per nesting level, so their stack
+// frames bound how deep a payload can go. TinyGo's wasm stack is 64KB and LLVM
+// happily inlines every helper into value, so value stays a thin dispatcher and
+// the non-recursive branches are kept out of line with //go:noinline.
+
 func (d *decoder) value(rv reflect.Value) error {
 	c, err := d.peek()
 	if err != nil {
 		return err
 	}
-	if c == 'n' {
-		if err := d.literal("null"); err != nil {
-			return err
-		}
-		return storeNull(rv)
+	rv, done, err := d.prepare(rv, c)
+	if done {
+		return err
 	}
-	start := d.pos
-	rv, u, tu := indirect(rv)
-	if u != nil {
-		if err := d.skipValue(); err != nil {
-			return err
-		}
-		return u.UnmarshalJSON(d.data[start:d.pos])
-	}
-	if tu != nil {
-		if c != '"' {
-			if err := d.skipValue(); err != nil {
-				return err
-			}
-			return &typeError{value: jsonKind(c), typ: reflect.TypeOf(tu).Elem().String()}
-		}
-		s, err := d.readString()
-		if err != nil {
-			return err
-		}
-		return tu.UnmarshalText([]byte(s))
-	}
-
 	switch c {
 	case '{':
 		return d.object(rv)
 	case '[':
 		return d.array(rv)
+	}
+	return d.scalar(rv, c)
+}
+
+// prepare handles null, walks/allocates pointers and dispatches to custom
+// unmarshalers. done reports that the value was fully consumed.
+//
+//go:noinline
+func (d *decoder) prepare(rv reflect.Value, c byte) (_ reflect.Value, done bool, _ error) {
+	if c == 'n' {
+		if err := d.literal("null"); err != nil {
+			return rv, true, err
+		}
+		return rv, true, storeNull(rv)
+	}
+	start := d.pos
+	rv, u, tu := indirect(rv)
+	if u != nil {
+		if err := d.skipValue(); err != nil {
+			return rv, true, err
+		}
+		return rv, true, u.UnmarshalJSON(d.data[start:d.pos])
+	}
+	if tu != nil {
+		if c != '"' {
+			if err := d.skipValue(); err != nil {
+				return rv, true, err
+			}
+			return rv, true, &typeError{value: jsonKind(c), typ: reflect.TypeOf(tu).Elem().String()}
+		}
+		s, err := d.readString()
+		if err != nil {
+			return rv, true, err
+		}
+		return rv, true, tu.UnmarshalText([]byte(s))
+	}
+	return rv, false, nil
+}
+
+// scalar decodes a string, bool or number literal into rv.
+//
+//go:noinline
+func (d *decoder) scalar(rv reflect.Value, c byte) error {
+	switch c {
 	case '"':
 		s, err := d.readString()
 		if err != nil {
@@ -1184,27 +1235,56 @@ func (d *decoder) object(rv reflect.Value) error {
 	return typeErr("object", rv)
 }
 
-// eachKey iterates object members, leaving the decoder positioned at each value.
-func (d *decoder) eachKey(fn func(key string) error) error {
-	d.pos++ // '{'
-	if c, err := d.peek(); err != nil {
-		return err
-	} else if c == '}' {
+// openList consumes the opening '{' or '[' and reports whether the list is
+// immediately closed by end. Object and array decoders loop with openList,
+// objectKey and listNext rather than a callback so each nesting level costs a
+// single stack frame.
+func (d *decoder) openList(end byte) (bool, error) {
+	d.pos++
+	c, err := d.peek()
+	if err != nil {
+		return false, err
+	}
+	if c == end {
 		d.pos++
-		return nil
+		return true, nil
+	}
+	return false, nil
+}
+
+// objectKey reads `"key":`, leaving the decoder at the member value.
+//
+//go:noinline
+func (d *decoder) objectKey() (string, error) {
+	if _, err := d.peek(); err != nil {
+		return "", err
+	}
+	key, err := d.readString()
+	if err != nil {
+		return "", err
+	}
+	return key, d.expect(':')
+}
+
+//go:noinline
+func (d *decoder) structObject(rv reflect.Value) error {
+	fields := cachedFields(rv.Type())
+	empty, err := d.openList('}')
+	if err != nil || empty {
+		return err
 	}
 	for {
-		if _, err := d.peek(); err != nil {
-			return err
-		}
-		key, err := d.readString()
+		key, err := d.objectKey()
 		if err != nil {
 			return err
 		}
-		if err := d.expect(':'); err != nil {
-			return err
+		f := lookupField(fields, key)
+		if f == nil {
+			err = d.skipValue()
+		} else {
+			err = d.field(rv, f)
 		}
-		if err := fn(key); err != nil {
+		if err != nil {
 			return err
 		}
 		if done, err := d.listNext('}'); err != nil || done {
@@ -1213,47 +1293,49 @@ func (d *decoder) eachKey(fn func(key string) error) error {
 	}
 }
 
-func (d *decoder) structObject(rv reflect.Value) error {
-	fields := cachedFields(rv.Type())
-	return d.eachKey(func(key string) error {
-		var f *fieldInfo
-		for i := range fields {
-			if fields[i].name == key {
-				f = &fields[i]
-				break
-			}
+func lookupField(fields []fieldInfo, key string) *fieldInfo {
+	for i := range fields {
+		if fields[i].name == key {
+			return &fields[i]
 		}
-		if f == nil {
-			for i := range fields {
-				if strings.EqualFold(fields[i].name, key) {
-					f = &fields[i]
-					break
-				}
-			}
+	}
+	for i := range fields {
+		if strings.EqualFold(fields[i].name, key) {
+			return &fields[i]
 		}
-		if f == nil {
-			return d.skipValue()
-		}
-		fv, ok := fieldByIndex(rv, f.index, true)
-		if !ok {
-			return errors.New("wire: cannot set embedded pointer to unexported struct for field " + f.name)
-		}
-		var err error
-		if f.quoted {
-			err = d.quotedValue(fv)
-		} else {
-			err = d.value(fv)
-		}
-		var te *typeError
-		if errors.As(err, &te) && te.field == "" {
-			te.field = rv.Type().Name() + "." + f.name
-		}
-		return err
-	})
+	}
+	return nil
+}
+
+func (d *decoder) field(rv reflect.Value, f *fieldInfo) error {
+	fv, ok := fieldByIndex(rv, f.index, true)
+	if !ok {
+		return errors.New("wire: cannot set embedded pointer to unexported struct for field " + f.name)
+	}
+	var err error
+	if f.quoted {
+		err = d.quotedValue(fv)
+	} else {
+		err = d.value(fv)
+	}
+	if err != nil {
+		annotateField(err, rv, f)
+	}
+	return err
+}
+
+//go:noinline
+func annotateField(err error, rv reflect.Value, f *fieldInfo) {
+	var te *typeError
+	if errors.As(err, &te) && te.field == "" {
+		te.field = rv.Type().Name() + "." + f.name
+	}
 }
 
 // quotedValue decodes a `json:",string"` field: the scalar is wrapped in a
 // JSON string ("42", "true", "\"text\"").
+//
+//go:noinline
 func (d *decoder) quotedValue(rv reflect.Value) error {
 	c, err := d.peek()
 	if err != nil {
@@ -1288,6 +1370,7 @@ func (d *decoder) quotedValue(rv reflect.Value) error {
 	return inner.value(rv)
 }
 
+//go:noinline
 func (d *decoder) mapObject(rv reflect.Value) error {
 	t := rv.Type()
 	kt := t.Key()
@@ -1307,72 +1390,69 @@ func (d *decoder) mapObject(rv reflect.Value) error {
 		rv.Set(reflect.MakeMap(t))
 	}
 	et := t.Elem()
-	return d.eachKey(func(key string) error {
+	empty, err := d.openList('}')
+	if err != nil || empty {
+		return err
+	}
+	for {
+		key, err := d.objectKey()
+		if err != nil {
+			return err
+		}
 		ev := reflect.New(et).Elem()
 		if err := d.value(ev); err != nil {
 			return err
 		}
-		// Key precedence follows encoding/json: TextUnmarshaler, string, integers.
-		kp := reflect.New(kt)
-		kv := kp.Elem()
-		if tu, ok := kp.Interface().(encoding.TextUnmarshaler); ok {
-			if err := tu.UnmarshalText([]byte(key)); err != nil {
-				return err
-			}
-		} else {
-			switch kt.Kind() {
-			case reflect.String:
-				kv.SetString(key)
-			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-				n, err := strconv.ParseInt(key, 10, kt.Bits())
-				if err != nil {
-					return &typeError{value: "number " + key, typ: kt.String()}
-				}
-				kv.SetInt(n)
-			default:
-				n, err := strconv.ParseUint(key, 10, kt.Bits())
-				if err != nil {
-					return &typeError{value: "number " + key, typ: kt.String()}
-				}
-				kv.SetUint(n)
-			}
+		kv, err := mapKey(kt, key)
+		if err != nil {
+			return err
 		}
 		rv.SetMapIndex(kv, ev)
-		return nil
-	})
+		if done, err := d.listNext('}'); err != nil || done {
+			return err
+		}
+	}
 }
 
+// mapKey converts an object key to kt. Precedence follows encoding/json:
+// TextUnmarshaler, string, integers.
+//
+//go:noinline
+func mapKey(kt reflect.Type, key string) (reflect.Value, error) {
+	kp := reflect.New(kt)
+	kv := kp.Elem()
+	if tu, ok := kp.Interface().(encoding.TextUnmarshaler); ok {
+		if err := tu.UnmarshalText([]byte(key)); err != nil {
+			return kv, err
+		}
+		return kv, nil
+	}
+	switch kt.Kind() {
+	case reflect.String:
+		kv.SetString(key)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(key, 10, kt.Bits())
+		if err != nil {
+			return kv, &typeError{value: "number " + key, typ: kt.String()}
+		}
+		kv.SetInt(n)
+	default:
+		n, err := strconv.ParseUint(key, 10, kt.Bits())
+		if err != nil {
+			return kv, &typeError{value: "number " + key, typ: kt.String()}
+		}
+		kv.SetUint(n)
+	}
+	return kv, nil
+}
+
+//go:noinline
 func (d *decoder) array(rv reflect.Value) error {
 	switch rv.Kind() {
 	case reflect.Slice:
-		slice := reflect.MakeSlice(rv.Type(), 0, 0)
-		zero := reflect.Zero(rv.Type().Elem())
-		err := d.eachElem(func(i int) error {
-			slice = reflect.Append(slice, zero)
-			return d.value(slice.Index(i))
-		})
-		if err != nil {
-			return err
-		}
-		rv.Set(slice)
-		return nil
+		return d.sliceArray(rv)
 	case reflect.Array:
-		n := rv.Len()
-		count := 0
-		err := d.eachElem(func(i int) error {
-			count++
-			if i >= n {
-				return d.skipValue()
-			}
-			return d.value(rv.Index(i))
-		})
-		if err != nil {
-			return err
-		}
-		for i := count; i < n; i++ {
-			rv.Index(i).Set(reflect.Zero(rv.Type().Elem()))
-		}
-		return nil
+		return d.fixedArray(rv)
 	case reflect.Interface:
 		if rv.NumMethod() == 0 {
 			v, err := d.anyValue()
@@ -1389,22 +1469,52 @@ func (d *decoder) array(rv reflect.Value) error {
 	return typeErr("array", rv)
 }
 
-func (d *decoder) eachElem(fn func(i int) error) error {
-	d.pos++ // '['
-	if c, err := d.peek(); err != nil {
+//go:noinline
+func (d *decoder) sliceArray(rv reflect.Value) error {
+	slice := reflect.MakeSlice(rv.Type(), 0, 0)
+	zero := reflect.Zero(rv.Type().Elem())
+	empty, err := d.openList(']')
+	if err != nil {
 		return err
-	} else if c == ']' {
-		d.pos++
-		return nil
 	}
-	for i := 0; ; i++ {
-		if err := fn(i); err != nil {
+	for i := 0; !empty; i++ {
+		slice = reflect.Append(slice, zero)
+		if err := d.value(slice.Index(i)); err != nil {
 			return err
 		}
-		if done, err := d.listNext(']'); err != nil || done {
+		if empty, err = d.listNext(']'); err != nil {
 			return err
 		}
 	}
+	rv.Set(slice)
+	return nil
+}
+
+//go:noinline
+func (d *decoder) fixedArray(rv reflect.Value) error {
+	n := rv.Len()
+	count := 0
+	empty, err := d.openList(']')
+	if err != nil {
+		return err
+	}
+	for ; !empty; count++ {
+		if count >= n {
+			err = d.skipValue()
+		} else {
+			err = d.value(rv.Index(count))
+		}
+		if err != nil {
+			return err
+		}
+		if empty, err = d.listNext(']'); err != nil {
+			return err
+		}
+	}
+	for i := count; i < n; i++ {
+		rv.Index(i).Set(reflect.Zero(rv.Type().Elem()))
+	}
+	return nil
 }
 
 // anyValue decodes into the same dynamic types encoding/json uses for any:
@@ -1416,21 +1526,59 @@ func (d *decoder) anyValue() (any, error) {
 	}
 	switch c {
 	case '{':
-		m := map[string]any{}
-		err := d.eachKey(func(key string) error {
-			v, err := d.anyValue()
-			m[key] = v
-			return err
-		})
-		return m, err
+		return d.anyObject()
 	case '[':
-		arr := []any{}
-		err := d.eachElem(func(int) error {
-			v, err := d.anyValue()
-			arr = append(arr, v)
-			return err
-		})
+		return d.anyArray()
+	}
+	return d.anyScalar(c)
+}
+
+//go:noinline
+func (d *decoder) anyObject() (any, error) {
+	m := map[string]any{}
+	empty, err := d.openList('}')
+	if err != nil || empty {
+		return m, err
+	}
+	for {
+		key, err := d.objectKey()
+		if err != nil {
+			return m, err
+		}
+		v, err := d.anyValue()
+		m[key] = v
+		if err != nil {
+			return m, err
+		}
+		if done, err := d.listNext('}'); err != nil || done {
+			return m, err
+		}
+	}
+}
+
+//go:noinline
+func (d *decoder) anyArray() (any, error) {
+	arr := []any{}
+	empty, err := d.openList(']')
+	if err != nil {
 		return arr, err
+	}
+	for !empty {
+		v, err := d.anyValue()
+		arr = append(arr, v)
+		if err != nil {
+			return arr, err
+		}
+		if empty, err = d.listNext(']'); err != nil {
+			return arr, err
+		}
+	}
+	return arr, nil
+}
+
+//go:noinline
+func (d *decoder) anyScalar(c byte) (any, error) {
+	switch c {
 	case '"':
 		return d.readString()
 	case 't':

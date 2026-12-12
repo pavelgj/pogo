@@ -130,7 +130,7 @@ srv.Use(func(next http.Handler) http.Handler {
 - `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
 - RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
 - `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
-- `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`).
+- `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`) that rejects payloads nested deeper than 1000 levels (64 under TinyGo, whose fixed 64KB stacks would otherwise overflow).
 
 ## `github.com/pavelgj/pogo/uitest`
 

@@ -242,3 +242,36 @@ func TestBase64RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeRejectsExcessiveNesting(t *testing.T) {
+	nested := func(depth int, open, close string) []byte {
+		return []byte(strings.Repeat(open, depth) + strings.Repeat(close, depth))
+	}
+	// At the limit: decodes into any and validates.
+	var ok any
+	if err := decode(nested(maxDepth, "[", "]"), &ok); err != nil {
+		t.Fatalf("depth %d: %v", maxDepth, err)
+	}
+	for _, tc := range []struct{ open, close string }{
+		{"[", "]"},
+		{`{"a":`, "}"},
+	} {
+		// One level past the limit fails validation before anything is
+		// populated.
+		src := nested(maxDepth+1, tc.open, tc.close)
+		var v any
+		err := decode(src, &v)
+		if err == nil || !strings.Contains(err.Error(), "exceeded max depth") {
+			t.Fatalf("depth %d %s: err = %v, want max depth error", maxDepth+1, tc.open, err)
+		}
+		if validJSON(src) {
+			t.Fatalf("validJSON accepted depth %d", maxDepth+1)
+		}
+	}
+	// A huge unterminated payload stops at the limit instead of recursing.
+	huge := []byte(strings.Repeat("[", 10_000_000))
+	var v []any
+	if err := decode(huge, &v); err == nil {
+		t.Fatal("expected error for 10M open brackets")
+	}
+}
