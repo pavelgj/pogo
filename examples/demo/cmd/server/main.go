@@ -13,6 +13,7 @@ import (
 	"github.com/pavelgj/pogo/app"
 	"github.com/pavelgj/pogo/examples/demo/shared"
 	"github.com/pavelgj/pogo/rpc"
+	"github.com/pavelgj/pogo/ui"
 )
 
 type todoStore struct {
@@ -88,6 +89,18 @@ func (s *todoStore) Delete(id string) bool {
 	return false
 }
 
+// document customizes the HTML around the app. It is server-only, so it lives here
+// rather than in shared/. d.Asset resolves the content-hashed URL in prod builds.
+func document(c *ui.Ctx, d app.DocumentParts) ui.Node {
+	return ui.Html(ui.Lang("en"),
+		ui.Head(d.Head,
+			ui.Meta(ui.Name("theme-color"), ui.Attr("content", "#0f1115")),
+			ui.Link(ui.Rel("icon"), ui.Type("image/svg+xml"), ui.Href(d.Asset("/public/favicon.svg"))),
+		),
+		ui.Body(d.App, d.Scripts),
+	)
+}
+
 func main() {
 	store := newTodoStore()
 
@@ -96,6 +109,7 @@ func main() {
 		Stylesheets:  []string{"/public/styles.css"},
 		NotFoundView: shared.NotFoundPage,
 		Routes:       shared.Routes,
+		Document:     document,
 	})
 
 	srv.Use(func(next http.Handler) http.Handler {

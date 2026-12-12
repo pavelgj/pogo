@@ -3,12 +3,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io/fs"
 	"log"
 	"net/http"
@@ -41,6 +39,10 @@ type ServerConfig struct {
 	// panics on HandleRoute for an unlisted route, and from Handler/ListenAndServe if a
 	// listed route has no HandleRoute, catching one-sided wiring at startup.
 	Routes []Route
+	// Document customizes the HTML document around the app (<html>/<body> attributes,
+	// extra <head> tags such as favicons, fonts or CDN scripts). Nil renders pogo's
+	// default document. See DocumentFunc.
+	Document DocumentFunc
 }
 
 type paramsCtxKey struct{}
@@ -420,17 +422,14 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, keyedPage)
 	}
-	if wrapAppData != nil {
-		rootContent = wrapAppData(rootContent)
-	}
-	tree := RouterContext.Provide(RouterState{
+	provide := providers(wrapAppData, RouterState{
 		Path:     targetPath,
 		RawQuery: rawQuery,
 		Query:    ParseQuery(rawQuery),
 		Params:   params,
-	}, rootContent)
+	})
 
-	ssrHTML := ui.RenderToString(tree)
+	ssrHTML := ui.RenderToString(provide(rootContent))
 
 	pageData := PageData{
 		Path:     targetPath,
@@ -449,9 +448,24 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
-	doc := s.renderDocument(head, ssrHTML, safeJSON)
+	doc, err := s.renderDocument(head, ssrHTML, safeJSON, provide)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(doc)
+}
+
+// providers wraps a node in the request's app data and router context, shared by
+// the page tree and the document.
+func providers(wrapAppData func(ui.Node) ui.Node, state RouterState) func(ui.Node) ui.Node {
+	return func(n ui.Node) ui.Node {
+		if wrapAppData != nil {
+			n = wrapAppData(n)
+		}
+		return RouterContext.Provide(state, n)
+	}
 }
 
 func (s *Server) handlePageError(w http.ResponseWriter, r *http.Request, targetPath, rawQuery string, appDataJSON map[string]wire.RawMessage, wrapAppData func(ui.Node) ui.Node, err error) {
@@ -495,14 +509,11 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	if s.cfg.Layout != nil {
 		rootContent = ui.C(s.cfg.Layout, pageNode)
 	}
-	if wrapAppData != nil {
-		rootContent = wrapAppData(rootContent)
-	}
-	tree := RouterContext.Provide(RouterState{
+	provide := providers(wrapAppData, RouterState{
 		Path:     path,
 		RawQuery: rawQuery,
 		Query:    ParseQuery(rawQuery),
-	}, rootContent)
+	})
 
 	head := Head{Title: fmt.Sprintf("%d - %s", status, http.StatusText(status))}
 	// Status/Error let the client hydrate the same error view instead of the route's page.
@@ -510,53 +521,14 @@ func (s *Server) renderErrorPage(w http.ResponseWriter, status int, path, rawQue
 	dataJSON, _ := json.Marshal(pageData)
 	safeJSON := strings.ReplaceAll(string(dataJSON), "</", `<\/`)
 
-	doc := s.renderDocument(head, ui.RenderToString(tree), safeJSON)
+	doc, err := s.renderDocument(head, ui.RenderToString(provide(rootContent)), safeJSON, provide)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(doc)
-}
-
-func (s *Server) renderDocument(head Head, ssrHTML, safeJSON string) []byte {
-	var buf bytes.Buffer
-	buf.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n")
-	buf.WriteString("  <meta charset=\"utf-8\">\n")
-	buf.WriteString("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-	buf.WriteString("  <title>" + html.EscapeString(head.Title) + "</title>\n")
-	for _, t := range head.metaTags() {
-		buf.WriteString(`  <meta ` + t.Attr + `="` + html.EscapeString(t.Key) + `" content="` + html.EscapeString(t.Content) + `" ` + headMetaAttr + `>` + "\n")
-	}
-	for _, css := range s.cfg.Stylesheets {
-		resolved := css
-		if mapped, ok := s.manifest.AssetMap[css]; ok {
-			resolved = mapped
-		}
-		buf.WriteString(`  <link rel="stylesheet" href="` + html.EscapeString(resolved) + `">` + "\n")
-	}
-	buf.WriteString("</head>\n<body>\n")
-	buf.WriteString(`<div id="app">`)
-	buf.WriteString(ssrHTML)
-	buf.WriteString("</div>\n")
-	buf.WriteString(`<script id="__POGO_DATA__" type="application/json">`)
-	buf.WriteString(safeJSON)
-	buf.WriteString("</script>\n")
-	buf.WriteString(`<script src="` + html.EscapeString(s.manifest.WasmExecPath) + `"></script>` + "\n")
-	buf.WriteString(`<script>
-(function() {
-  const go = new Go();
-  const wasmURL = ` + fmt.Sprintf("%q", s.manifest.WasmPath) + `;
-  const boot = WebAssembly.instantiateStreaming
-    ? WebAssembly.instantiateStreaming(fetch(wasmURL), go.importObject)
-        .catch(() => fetch(wasmURL).then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b, go.importObject)))
-    : fetch(wasmURL).then(r => r.arrayBuffer()).then(b => WebAssembly.instantiate(b, go.importObject));
-  boot.then(res => go.run(res.instance)).catch(err => console.error("pogo wasm boot failed:", err));
-})();
-</script>
-`)
-	if s.cfg.DevMode {
-		buf.WriteString(devLiveReloadScript)
-	}
-	buf.WriteString("</body>\n</html>\n")
-	return buf.Bytes()
 }
 
 // publicHandler serves /public/*. Production builds ship each file twice: the
@@ -628,7 +600,7 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-const devLiveReloadScript = `<script>
+const devLiveReloadScript = `
 (function() {
   const es = new EventSource("/_pogo/events");
   let overlay = null;
@@ -650,5 +622,4 @@ const devLiveReloadScript = `<script>
     showError("pogo build error", e.data);
   });
 })();
-</script>
 `

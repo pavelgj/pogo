@@ -167,8 +167,8 @@ func TestQueryRedirectMiddlewareDynamicHeadAndStatusErrors(t *testing.T) {
 	if !strings.Contains(body, "<title>Item 42</title>") || !strings.Contains(body, `content="Details for 42"`) {
 		t.Fatalf("missing dynamic head tags: %s", body)
 	}
-	if !strings.Contains(body, `<meta property="og:title" content="Item 42" data-pogo-head>`) ||
-		!strings.Contains(body, `<meta name="robots" content="noindex" data-pogo-head>`) {
+	if !strings.Contains(body, `<meta content="Item 42" data-pogo-head="" property="og:title">`) ||
+		!strings.Contains(body, `<meta content="noindex" data-pogo-head="" name="robots">`) {
 		t.Fatalf("meta tags should use property= for og: keys and name= otherwise: %s", body)
 	}
 	if !strings.Contains(body, "id=42 q=active") {

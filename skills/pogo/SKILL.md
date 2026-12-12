@@ -223,6 +223,7 @@ func TestTodosPage(t *testing.T) {
 - **Register routes from one list**: Add new routes to `shared.Routes` (`app.Routes(...)`), which feeds both `client.Register(shared.Routes...)` and `ServerConfig.Routes`, then add the `srv.HandleRoute` (nil loader for prop-less pages). The server panics at startup if the list and the handlers disagree. If a route still reaches the browser unregistered, the client logs an error (and shows the dev overlay), keeps the SSR markup instead of hydrating, and falls back to a full page load on navigation.
 - **SVG elements**: Use `ui.Svg`, `ui.Path`, `ui.Circle`, etc. (or `ui.ElNS(ui.SVGNamespace, tag, ...)`) so the browser uses `createElementNS`.
 - **Wrap fallible subtrees**: Use `ui.ErrorBoundary(fallback, child)` so a component panic renders a fallback instead of terminating the WASM runtime. Don't set `"panic": "trap"` in `pogo.json` if you rely on this (trap disables `recover()` in TinyGo builds).
+- **Custom `<head>` / `<html>` / `<body>`**: Use `ServerConfig.Document` (favicons, fonts, CDN scripts, `lang`, theme classes) instead of trying to render those tags from `Layout`, which only controls the inside of `#app`. Always include `d.Head`, `d.App` and `d.Scripts`.
 - **Static assets**: Link `/public/...` paths by their original names (served `no-cache`); list stylesheets in `ServerConfig.Stylesheets` so prod builds rewrite them to immutable hashed URLs.
 - **Client API docs**: `app.Client` is WASM-only, so use `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`.
 

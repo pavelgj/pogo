@@ -26,7 +26,9 @@ var voidElements = map[string]bool{
 }
 
 var boolAttrs = map[string]bool{
+	"async":     true,
 	"autofocus": true,
+	"defer":     true,
 	"checked":   true,
 	"disabled":  true,
 	"hidden":    true,

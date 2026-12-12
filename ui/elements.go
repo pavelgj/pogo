@@ -73,6 +73,16 @@ func Td(items ...Item) Node       { return El("td", items...) }
 func Select(items ...Item) Node   { return El("select", items...) }
 func Option(items ...Item) Node   { return El("option", items...) }
 
+// Document-level elements, mainly for app.ServerConfig.Document. They render on
+// the server only; the client never mounts outside #app. Browsers don't unescape
+// <script> bodies, so pass inline code as ui.Script(ui.UnsafeHTML(js)), not ui.Text.
+func Html(items ...Item) Node   { return El("html", items...) }
+func Head(items ...Item) Node   { return El("head", items...) }
+func Body(items ...Item) Node   { return El("body", items...) }
+func Meta(items ...Item) Node   { return El("meta", items...) }
+func Link(items ...Item) Node   { return El("link", items...) }
+func Script(items ...Item) Node { return El("script", items...) }
+
 // Attr sets an arbitrary HTML attribute.
 func Attr(name, value string) Item {
 	return itemFunc(func(el *Element) {
@@ -140,6 +150,9 @@ func Disabled(on bool) Item      { return BoolAttr("disabled", on) }
 func AutoFocus(on bool) Item     { return BoolAttr("autofocus", on) }
 func Required(on bool) Item      { return BoolAttr("required", on) }
 func Selected(on bool) Item      { return BoolAttr("selected", on) }
+func Lang(l string) Item         { return Attr("lang", l) }
+func Defer(on bool) Item         { return BoolAttr("defer", on) }
+func Async(on bool) Item         { return BoolAttr("async", on) }
 
 // Value sets both the HTML attribute (for SSR) and the live DOM property (for controlled inputs).
 func Value(v string) Item {
