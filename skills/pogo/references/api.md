@@ -119,9 +119,13 @@ srv.Use(func(next http.Handler) http.Handler {
   "compiler": "go",
   "panic": "print",
   "embed": false,
-  "maxWasmGzip": "250KB"
+  "maxWasmGzip": "250KB",
+  "beforeBuild": ["tailwindcss -i styles/app.css -o public/styles.css --minify"],
+  "devProcesses": ["tailwindcss -i styles/app.css -o public/styles.css --watch"]
 }
 ```
+
+`beforeBuild` runs shell commands (`sh -c`, `cmd /C` on Windows) in order from the project dir at the start of `pogo build`, before `public/` is hashed; any failure aborts the build. `devProcesses` are long-running commands started with `pogo dev` (output prefixed with the command name) and stopped with it, including child processes. Anything they write to watched files (`.css`, `.js`, `.html`, `.svg`, `.go`) triggers a reload.
 
 `panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
 

@@ -13,7 +13,7 @@ For the full list of element builders, attributes, events, router methods, `uite
 
 ```text
 my-app/
-├── pogo.json            # CLI config (server, client, public, out, addr, compiler)
+├── pogo.json            # CLI config (server, client, public, out, addr, compiler, embed, beforeBuild/devProcesses hooks)
 ├── shared/              # Shared by BOTH native server and WASM client (no net/http!)
 │   ├── routes.go        # app.DefineRoute, rpc.Define, shared domain structs
 │   ├── layout.go        # Shared Layout + optional NotFoundPage

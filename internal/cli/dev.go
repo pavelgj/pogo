@@ -73,6 +73,11 @@ func runDevCmd(args []string) error {
 	}
 	defer runner.stopApp()
 
+	// Started before the first build so generated assets (e.g. CSS) are usually
+	// ready by the first page load; a later write triggers a reload anyway.
+	procs := startDevProcesses(absDir, cfg.DevProcesses)
+	defer procs.stop()
+
 	// Initial build + boot.
 	runner.rebuild(true)
 

@@ -51,6 +51,9 @@ func runBuildCmd(args []string) error {
 	}
 
 	start := time.Now()
+	if err := runBeforeBuild(absDir, cfg.BeforeBuild); err != nil {
+		return err
+	}
 	printDepWarnings(absDir, cfg.Client)
 	outDir := cfg.Out
 	if !filepath.IsAbs(outDir) {

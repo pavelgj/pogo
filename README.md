@@ -103,7 +103,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
-- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
+- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`, `check`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, `beforeBuild` / `devProcesses` hooks for external tools (Tailwind, esbuild, codegen), heavy-import detection with import chains, a `maxWasmGzip` size budget, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
 

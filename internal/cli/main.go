@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -27,6 +28,13 @@ type Config struct {
 	// MaxWasmGzip fails `pogo build` when the gzipped client bundle exceeds it (e.g. "250KB").
 	// gzip rather than brotli because pogo always produces it, so the check is reproducible.
 	MaxWasmGzip string `json:"maxWasmGzip"`
+	// BeforeBuild shell commands run in order at the start of `pogo build`, before
+	// public assets are hashed (e.g. generating CSS). A failure aborts the build.
+	BeforeBuild []string `json:"beforeBuild"`
+	// DevProcesses are long-running shell commands started alongside `pogo dev` and
+	// stopped with it (e.g. `tailwindcss --watch`). Their output lands in watched
+	// files, so the dev server reloads on its own.
+	DevProcesses []string `json:"devProcesses"`
 }
 
 func loadConfig(dir string) (Config, error) {
@@ -56,6 +64,11 @@ func loadConfig(dir string) (Config, error) {
 	if cfg.MaxWasmGzip != "" {
 		if _, err := parseSize(cfg.MaxWasmGzip); err != nil {
 			return cfg, fmt.Errorf("pogo.json: maxWasmGzip: %w", err)
+		}
+	}
+	for _, c := range append(slices.Clone(cfg.BeforeBuild), cfg.DevProcesses...) {
+		if strings.TrimSpace(c) == "" {
+			return cfg, fmt.Errorf("pogo.json: beforeBuild/devProcesses entries must be non-empty commands")
 		}
 	}
 	return cfg, nil
