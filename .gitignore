@@ -1,5 +1,6 @@
 dist/
 .pogo/
+_pogo_embed/
 *.wasm
 *.wasm.gz
 .DS_Store

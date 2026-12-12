@@ -52,6 +52,7 @@ pogo dev                                           # Live-reload dev server (Go 
 pogo test -v ./...                                 # Pure-Go unit, SSR, hydration, and mocked-RPC tests
 pogo build --compiler tinygo --analyze             # Optimized prod build (TinyGo + wasm-opt + gzip/brotli)
 ./dist/server                                      # Run built production server (auto-detects dist/manifest.json)
+pogo build --compiler tinygo --embed               # Single-file dist/server with all assets compiled in
 ```
 
 Use `--compiler go` during development for fast rebuilds and `--compiler tinygo` for production bundles.

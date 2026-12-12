@@ -19,7 +19,7 @@ Or copy `skills/pogo/` into your agent's skills directory.
 ### Good fits
 
 - **Internal tools, dashboards, and self-hosted admin UIs**: One language, one `go.mod`, zero `node_modules` or JS bundler churn. Fast SSR, pure-Go component tests (`go test -race ./...`), and simple deployment matter more than shaving 30 KB off cold mobile loads.
-- **Web UIs bundled with Go CLIs or local dev tools**: If you already ship a Go binary that needs a local web console (observability UI, DB browser, dev dashboard), keeping the entire stack in one Go repo is much simpler than maintaining a separate Node/React frontend.
+- **Web UIs bundled with Go CLIs or local dev tools**: If you already ship a Go binary that needs a local web console (observability UI, DB browser, dev dashboard), keeping the entire stack in one Go repo is much simpler than maintaining a separate Node/React frontend. `pogo build --embed` produces a single self-contained binary (WASM, CSS, and manifest compiled in), and `ServerConfig.DistFS` accepts any `fs.FS` if you embed assets yourself.
 - **Client-side Go logic**: Apps that already have real Go code (validators, parsers, policy engines, local-first tools) that you want to run in the browser while sharing exact types across server loaders and RPCs.
 
 ### Probably use something else if
@@ -38,11 +38,11 @@ Or copy `skills/pogo/` into your agent's skills directory.
 ## Packages
 
 - `ui`: Typed HTML & SVG VDOM builders, stateful components, Go 1.27 generic hook methods (`c.UseState`, `c.UseStateFunc`, `c.UseMemo`, `c.UseRef`, `c.UseDOMRef`, `c.UseEffect`, `c.UseContext`), `ErrorBoundary`, `UnsafeHTML`, LIS keyed reconciler, SSR HTML renderer, and delegated `js/wasm` DOM host.
-- `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), custom 404/error views, SSR server, and WASM hydrator.
+- `app`: Shared typed routes (`app.DefineRoute`, `.WithHead`), `:param` & query string routing, `app.Link`, `RouterState` (`Navigate`, `Replace`, `Reload`, `QueryParam`), named global app data for sessions/auth/flags (`app.DefineAppData`, `srv.HandleAppData`, `app.UseAppData`), `app.Redirect` / `app.NotFound`, HTTP middleware (`srv.Use`), cookie/header helpers (`app.SetCookie`, `app.SetHeader`), custom 404/error views, SSR server (on-disk or embedded `fs.FS` assets), and WASM hydrator.
 - `rpc`: Shared typed JSON RPC endpoints (`rpc.Define`, `srv.HandleRPC`, `rpc.StatusError`, `rpc.UseMutation`, `rpc.Mock`). Calls browser `fetch` directly on WASM without `net/http`.
 - `wire`: JSON codec with `encoding/json` semantics everywhere. Native Go uses `encoding/json`; WASM uses a small pure-Go codec (byte-identical output, tested differentially) so TinyGo bundles never pull in `encoding/json`.
 - `uitest`: Pure-Go in-memory DOM driver + SSR HTML parser for fast component and hydration tests under `go test`.
-- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, and `--analyze` TinyGo bundle profiling.
+- `cmd/pogo`: Pure-Go CLI (`new`, `dev`, `build`, `test`) with file watching, SSE live reload, browser build-error overlay, content-hashed assets, pre-compressed gzip/brotli WASM, `--embed` single-binary builds, and `--analyze` TinyGo bundle profiling.
 
 ## Quickstart
 
@@ -73,6 +73,9 @@ go run . dev --dir ./examples/demo
 # Build an optimized production bundle with TinyGo and inspect package sizes
 go run . build --dir ./examples/demo --compiler tinygo --analyze
 ./examples/demo/dist/server
+
+# Or ship a single self-contained binary (WASM, CSS, manifest compiled in)
+go run . build --dir ./examples/demo --compiler tinygo --embed
 ```
 
 ## Benchmarks (Apple M4 Pro, React 19.3.1 + Vite 6.4.6 vs pogo)

@@ -22,6 +22,8 @@ type Config struct {
 	// ("print") keeps recover() working, which ui.ErrorBoundary relies on.
 	// "trap" aborts on any panic but saves roughly 20-25 KB brotli.
 	Panic string `json:"panic"`
+	// Embed compiles all build assets into the server binary (same as `pogo build --embed`).
+	Embed bool `json:"embed"`
 }
 
 func loadConfig(dir string) (Config, error) {
@@ -96,7 +98,7 @@ func usage() {
 Usage:
   pogo new   <dir> [--module name] [--pogo-dir path]
   pogo dev   [--dir .] [--addr :3000] [--compiler go|tinygo]
-  pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--analyze]
+  pogo build [--dir .] [--out ./dist] [--compiler go|tinygo] [--embed] [--analyze]
   pogo test  [--dir .] [go test args...]`)
 }
 

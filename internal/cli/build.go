@@ -24,6 +24,7 @@ func runBuildCmd(args []string) error {
 	outOverride := fsFlags.String("out", "", "output directory (overrides pogo.json)")
 	compilerOverride := fsFlags.String("compiler", "", "wasm compiler: go or tinygo")
 	analyze := fsFlags.Bool("analyze", false, "print per-package WASM size breakdown (TinyGo)")
+	embedAssets := fsFlags.Bool("embed", false, "compile all assets into the server binary (single-file dist)")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -41,6 +42,9 @@ func runBuildCmd(args []string) error {
 	}
 	if *compilerOverride != "" {
 		cfg.Compiler = *compilerOverride
+	}
+	if *embedAssets {
+		cfg.Embed = true
 	}
 	if err := checkToolchain(cfg.Compiler); err != nil {
 		return err
@@ -121,7 +125,17 @@ func runBuildCmd(args []string) error {
 
 	// 5. Build production server binary.
 	serverOut := filepath.Join(outDir, "server")
-	if err := buildServer(absDir, cfg.Server, serverOut, true); err != nil {
+	if cfg.Embed {
+		if err := buildEmbeddedServer(absDir, cfg.Server, outDir, serverOut); err != nil {
+			return err
+		}
+		// Everything now lives inside the binary; leave only it behind.
+		for _, name := range []string{"_pogo", "public", "manifest.json"} {
+			if err := os.RemoveAll(filepath.Join(outDir, name)); err != nil {
+				return err
+			}
+		}
+	} else if err := buildServer(absDir, cfg.Server, serverOut, true); err != nil {
 		return err
 	}
 	serverInfo, err := os.Stat(serverOut)
@@ -130,15 +144,19 @@ func runBuildCmd(args []string) error {
 	}
 
 	fmt.Printf("pogo build complete in %s (compiler=%s)\n\n", time.Since(start).Round(time.Millisecond), cfg.Compiler)
-	if wasmBrSize > 0 {
-		fmt.Printf("  %-34s %10s  (gzip: %s, brotli: %s)\n", "_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize), formatBytes(wasmBrSize))
-	} else {
-		fmt.Printf("  %-34s %10s  (gzip: %s)\n", "_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
+	prefix := ""
+	if cfg.Embed {
+		prefix = "(embedded) "
 	}
-	fmt.Printf("  %-34s %10s\n", "_pogo/"+execFilename, formatBytes(execSize))
+	if wasmBrSize > 0 {
+		fmt.Printf("  %-34s %10s  (gzip: %s, brotli: %s)\n", prefix+"_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize), formatBytes(wasmBrSize))
+	} else {
+		fmt.Printf("  %-34s %10s  (gzip: %s)\n", prefix+"_pogo/"+wasmFilename, formatBytes(wasmSize), formatBytes(wasmGzSize))
+	}
+	fmt.Printf("  %-34s %10s\n", prefix+"_pogo/"+execFilename, formatBytes(execSize))
 	fmt.Printf("  %-34s %10s\n", "server", formatBytes(serverInfo.Size()))
 	for orig, hashed := range manifest.AssetMap {
-		fmt.Printf("  %-34s -> %s\n", orig, hashed)
+		fmt.Printf("  %-34s -> %s\n", prefix+orig, hashed)
 	}
 	fmt.Printf("\nRun production server:\n  %s\n", serverOut)
 	if *analyze {

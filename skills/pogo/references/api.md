@@ -59,7 +59,7 @@ client.RegisterAppData(SessionData)
 client.RegisterAppData(FlagsData)
 ```
 - Loader helpers & errors: `app.Param(r, "id")`, `app.ResponseWriter(ctx)`, `app.SetCookie(ctx, cookie)`, `app.SetHeader(ctx, k, v)`, `app.Redirect(loc)`, `app.RedirectStatus(code, loc)`, `app.NotFound()`, `app.StatusError(code, msg)`
-- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
+- Server: `app.NewServer(ServerConfig{Addr, Layout, Stylesheets, PublicDir, DistDir, DistFS, DevMode, NotFoundView, ErrorView})`, `srv.Use(mw)`, `srv.HandleAppData(spec, loader)`, `srv.HandleRoute(route, loader)`, `srv.HandleRPC(ep, handler)`, `srv.Mux()`, `srv.Handler()`, `srv.ListenAndServe()`
 - Client (`//go:build js && wasm`): `app.NewClient(layout)`, `client.SetNotFoundView(fn)`, `client.SetErrorView(fn)`, `client.RegisterAppData(spec)`, `client.Register(route)`, `client.Hydrate("#app")`
 - Client docs only show up under the WASM build: `GOOS=js GOARCH=wasm go doc github.com/pavelgj/pogo/app.Client`
 
@@ -107,10 +107,19 @@ srv.Use(func(next http.Handler) http.Handler {
   "out": "./dist",
   "addr": ":3000",
   "compiler": "go",
-  "panic": "print"
+  "panic": "print",
+  "embed": false
 }
 ```
 
 `panic` controls TinyGo prod builds. `"print"` (default) keeps `recover()` working, which `ui.ErrorBoundary` needs. `"trap"` aborts on any panic and saves about 24 KB brotli; only use it if you don't rely on ErrorBoundary.
+
+`embed` (or `pogo build --embed`) compiles manifest, WASM, and `public/` into the server binary, so `dist/` contains just `server`. Assets are staged in `<server pkg>/_pogo_embed/` during the build (gitignored) and the glue code is injected with `go build -overlay`; no generated files are left in the source tree.
+
+Server asset resolution (prod): `ServerConfig.DistFS` > `DistDir` / `POGO_DIST_DIR` > embedded assets > `manifest.json` next to the executable. To embed manually, point `DistFS` at any `fs.FS` with the `dist/` layout:
+
+```go
+srv := app.NewServer(app.ServerConfig{DistFS: myAssets}) // manifest.json, _pogo/, public/
+```
 
 Server environment overrides: `POGO_ADDR`, `POGO_PUBLIC_DIR`, `POGO_DIST_DIR`, `POGO_DEV=1`.

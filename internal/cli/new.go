@@ -86,7 +86,7 @@ func runNewCmd(args []string) error {
   "compiler": "go"
 }
 `,
-		".gitignore": "dist/\n.pogo/\n*.wasm\n*.wasm.gz\n*.wasm.br\n",
+		".gitignore": "dist/\n.pogo/\n_pogo_embed/\n*.wasm\n*.wasm.gz\n*.wasm.br\n",
 		"public/styles.css": `:root {
   --bg: #0f1115;
   --surface: #171a21;
