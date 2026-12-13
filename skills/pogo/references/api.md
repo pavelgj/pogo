@@ -115,6 +115,8 @@ screen := uitest.Mount(app.RouterContext.Provide(
 ))
 ```
 
+- Navigations don't queue: a newer one aborts the in-flight `/_pogo/data` fetch (the loader's `ctx` is cancelled) and a stale response never commits. Navigating to the current URL is a no-op, except after a failed load, where it retries (replacing the history entry).
+
 - `app.DefineAppData[T](name)` -> `AppDataSpec[T]` (`.Provide(val, children...)`), `app.UseAppData(c, spec)`. Several specs can coexist; `name` keys the value in the page payload and must be unique. Register each spec on both sides (`srv.HandleAppData` panics on duplicates). App data is also sent with 404/error responses, so error views see fresh values.
 
 ```go
@@ -136,7 +138,7 @@ save.Run(Prefs{Theme: "light"}, setPrefs) // RPC writes the cookie, setter updat
 ```
 
 - Document head and attributes from components (all render in SSR and update on the client; the innermost mounted caller wins, and unmounting restores the next one; `""` means no opinion, so call them unconditionally):
-  - `app.UseRootAttr(c, name, value)` / `app.UseBodyAttr(c, name, value)`: attributes on `<html>` / `<body>`. With no caller left, the page-load value comes back. Removing an attribute isn't supported.
+  - `app.UseRootAttr(c, name, value)` / `app.UseBodyAttr(c, name, value)`: attributes on `<html>` / `<body>`. With no caller left, the Document's own value comes back (or the attribute is removed if the Document didn't set it), also on a page that SSR rendered with the override. The value replaces the attribute, `class` included (no merging), so prefer `data-*` for page state: `app.UseBodyAttr(c, "data-modal", "open")` plus `body[data-modal=open]` in CSS.
   - `app.UseTitle(c, title)`: overrides the route title (`DefineRoute`, `Head.Title`).
   - `app.UseTitleTemplate(c, func(string) string)`: formats every title, including error pages; re-applied after each render of the caller, so it can close over app data. Empty titles stay empty.
 
@@ -228,7 +230,7 @@ procs := rpc.UseQuery(c, shared.ProcessesRPC, shared.ProcessFilter{Sort: sort},
 - `rpc.ResponseWriter(ctx)`, `rpc.SetCookie(ctx, cookie)`, `rpc.SetHeader(ctx, k, v)`
 - `rpc.SetHeaderProvider(func() map[string]string)` (attaches custom headers on both RPC and `/_pogo/data` calls)
 - `srv.HandleRPC` answers other methods on the same path with JSON `405` and an `Allow` header.
-- RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
+- RPC requests (other than GET/HEAD) must send `Content-Type: application/json` (`415` otherwise; `ep.Call` does this), carry exactly one JSON value (`400` on trailing data), and fit in `ServerConfig.MaxBodyBytes` (default 1 MiB, `413`). GET/HEAD requests are read from `?q=` only: a request body gets a `400`, and a `?q=` larger than `MaxBodyBytes` a `413`. Untyped handler errors are `500`. `rpc.HandleWithOptions(mux, ep, fn, rpc.HandlerOptions{MaxBodyBytes, ExposeErrors})` does the same on a plain `http.ServeMux`.
 - `rpc.Mock(t, ep, handler)` (test mock; runs mocked `UseMutation` and `UseQuery` fetches synchronously; works natively and under `GOOS=js GOARCH=wasm` tests)
 - `rpc.DefineStream[Req, Chunk, Resp](method, path)` -> `StreamEndpoint[Req, Chunk, Resp]` for streaming responses (LLM tokens, progress, long exports). The handler sends any number of chunks, then returns a final `Resp` (`struct{}` if there is none). Requests travel like `Define`'s; the response is `text/event-stream`. Register with `srv.HandleStream` (or `rpc.HandleStream` / `rpc.HandleStreamWithOptions` on a plain mux).
 
@@ -267,7 +269,7 @@ send := func() {
 resp, err := shared.ChatRPC.Stream(ctx, req, func(ch shared.ChatChunk) { fmt.Print(ch.Text) })
 ```
 
-- Stream errors: an error returned before the first `send` is a normal JSON error with its real status (`*rpc.HTTPError`, same masking as `HandleRPC`); after it, the status and message arrive in-band and surface as the same `*rpc.HTTPError`. Panics are recovered into a 500. A stream cut off without a result is an error wrapping `io.ErrUnexpectedEOF`. `rpc.SetCookie`/`SetHeader` only work before the first `send`. Idle streams get an SSE keepalive comment every 15s. `ListenAndServe` sets no `WriteTimeout`; behind your own `http.Server`, don't set a short one.
+- Stream errors: an error returned before the first `send` is a normal JSON error with its real status (`*rpc.HTTPError`, same masking as `HandleRPC`); after it, the status and message arrive in-band and surface as the same `*rpc.HTTPError`. Panics are recovered into a 500. A stream cut off without a result is an error wrapping `io.ErrUnexpectedEOF`. `rpc.SetCookie`/`SetHeader` only work before the first `send`. Idle streams get an SSE keepalive comment every 15s, counted from when the handler starts, so a handler that stays silent that long commits the `200` headers and later errors arrive in-band. The client rejects any single SSE event over 8 MiB. `ListenAndServe` sets no `WriteTimeout`; behind your own `http.Server`, don't set a short one.
 - `rpc.MockStream(t, ep, handler)` mocks a stream with `HandleStream`'s handler signature; mocked `UseStream` runs synchronously, so all chunks and the result have landed when `Run` returns.
 - `wire.Marshal(v)`, `wire.Unmarshal(data, &dst)`, `wire.RawMessage`. Output matches `encoding/json` on every target: `json` tags (`omitempty`, `omitzero`, `,string`), embedded structs, `[]byte` as base64, full-precision `int64`/`uint64`, `Marshaler`/`TextMarshaler`, `null` zeroing pointers/slices/maps, and type-mismatch errors. WASM uses a pure-Go codec (no `encoding/json`) that rejects payloads nested deeper than 1000 levels (64 under TinyGo, whose fixed 64KB stacks would otherwise overflow).
 
@@ -293,6 +295,7 @@ Typed bridge to JavaScript. Compiles everywhere; off the browser every `Value` o
 - `*Element`: the same queries scoped to its subtree (`row.ByTestID("delete")`), `.Tag()`, `.Namespace()`, `.Text()`, `.Attr(name)`, `.HasAttr(name)`, `.Value()`, `.Checked()`, `.IsFocused()`, `.Click()`, `.Input(val)` (fires `input`), `.Change(val)` (fires `change`, for `ui.OnChange` on selects), `.Check(bool)`, `.Submit()`, `.KeyDown(key)`, `.Dispatch(ui.Event{...})` (any event by `Type`, no bubbling)
 - No layout engine: fake sizes with `el.SetLayout(uitest.Layout{ScrollHeight: 500, ClientHeight: 100, ClientWidth: 320})`; `el.Scroll(top)` simulates a user scroll (fires `scroll`), `el.ScrollTop()` reads what `DOMRef.SetScrollTop` set. `DOMRef.ShowModal`/`Close` toggle the dialog's `open` attribute (`el.HasAttr("open")`), and `Close` fires `close`. `uitest.WithAppleKeyboard()` makes `mod` mean Meta (default Ctrl).
 - Fake clock for `UseInterval`, `UseTimeout` and `UseQuery` polling: `uitest.NewClock()`, `uitest.WithClock(clock)`, `clock.Advance(d)` (fires due timers in order, synchronously), `clock.Pending()`.
+- Setters called from goroutines (an unmocked RPC finishing, your own `go func`) are serialized with Screen/Element calls, so tests are race-free under `-race`. Don't call Screen/Element methods from inside an event handler or effect; that deadlocks.
 
 ```go
 clock := uitest.NewClock()

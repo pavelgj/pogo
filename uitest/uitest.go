@@ -18,7 +18,8 @@ type Screen struct {
 func Mount(root ui.Node, opts ...Option) *Screen {
 	host := newMemHost(opts)
 	container := host.CreateElement("div").(*memNode)
-	rt := ui.Mount(host, container, root)
+	var rt *ui.Runtime
+	host.batch(func() { rt = ui.Mount(host, container, root) })
 	return &Screen{host: host, container: container, rt: rt}
 }
 
@@ -35,7 +36,8 @@ func HydrateHTML(ssrHTML string, root ui.Node, opts ...Option) *Screen {
 	host := newMemHost(opts)
 	container := host.CreateElement("div").(*memNode)
 	parseSSRHTML(container, ssrHTML)
-	rt := ui.Hydrate(host, container, root)
+	var rt *ui.Runtime
+	host.batch(func() { rt = ui.Hydrate(host, container, root) })
 	return &Screen{host: host, container: container, rt: rt}
 }
 
@@ -47,32 +49,34 @@ func (s *Screen) HydrationMismatches() []string {
 
 // Update re-renders the root tree against a new Node.
 func (s *Screen) Update(root ui.Node) {
-	s.rt.Update(root)
+	s.host.batch(func() { s.rt.Update(root) })
 }
 
 // Unmount unmounts the tree and runs all effect cleanups.
 func (s *Screen) Unmount() {
-	s.rt.Unmount()
+	s.host.batch(s.rt.Unmount)
 }
 
 // Flush executes any pending re-renders.
 func (s *Screen) Flush() {
-	s.rt.Flush()
+	s.host.batch(s.rt.Flush)
 }
 
 // Text returns the concatenated text content of the rendered tree.
 func (s *Screen) Text() string {
 	var b strings.Builder
-	s.container.textContent(&b)
+	s.host.read(func() { s.container.textContent(&b) })
 	return b.String()
 }
 
 // HTML returns the inner HTML of the mounted container.
 func (s *Screen) HTML() string {
 	var b strings.Builder
-	for _, ch := range s.container.children {
-		ch.outerHTML(&b)
-	}
+	s.host.read(func() {
+		for _, ch := range s.container.children {
+			ch.outerHTML(&b)
+		}
+	})
 	return b.String()
 }
 
@@ -130,8 +134,7 @@ func byTestID(id string) matcher {
 }
 
 func byTag(tag string) matcher {
-	tag = strings.ToLower(tag)
-	return matcher{fmt.Sprintf("<%s> element", tag), func(n *memNode) bool { return n.tag == tag }}
+	return matcher{fmt.Sprintf("<%s> element", tag), func(n *memNode) bool { return n.tag != "" && strings.EqualFold(n.tag, tag) }}
 }
 
 func byText(substr string) matcher {
@@ -146,7 +149,9 @@ func byText(substr string) matcher {
 }
 
 func query(s *Screen, root *memNode, m matcher) *Element {
-	if n := findFirst(root, m.pred); n != nil {
+	var n *memNode
+	s.host.read(func() { n = findFirst(root, m.pred) })
+	if n != nil {
 		return &Element{screen: s, node: n}
 	}
 	return nil
@@ -156,9 +161,11 @@ func mustFind(s *Screen, root *memNode, m matcher) *Element {
 	el := query(s, root, m)
 	if el == nil {
 		var b strings.Builder
-		for _, ch := range root.children {
-			ch.outerHTML(&b)
-		}
+		s.host.read(func() {
+			for _, ch := range root.children {
+				ch.outerHTML(&b)
+			}
+		})
 		panic(fmt.Sprintf("uitest: no %s in %s", m.desc, b.String()))
 	}
 	return el
@@ -166,7 +173,7 @@ func mustFind(s *Screen, root *memNode, m matcher) *Element {
 
 func queryAll(s *Screen, root *memNode, m matcher) []*Element {
 	var out []*Element
-	findAll(root, m.pred, &out, s)
+	s.host.read(func() { findAll(root, m.pred, &out, s) })
 	return out
 }
 
@@ -227,21 +234,18 @@ func (e *Element) Click() {
 
 // Input updates the element's value and dispatches an "input" event.
 func (e *Element) Input(value string) {
-	e.node.props["value"] = value
-	e.dispatch("input", ui.NewEvent("input", value, e.Checked(), "", nil, nil))
+	e.setAndDispatch(func() { e.node.props["value"] = value }, "input", ui.NewEvent("input", value, e.Checked(), "", nil, nil))
 }
 
 // Change updates the element's value and dispatches a "change" event, e.g. to
 // pick an option in a <select> or commit a text field.
 func (e *Element) Change(value string) {
-	e.node.props["value"] = value
-	e.dispatch("change", ui.NewEvent("change", value, e.Checked(), "", nil, nil))
+	e.setAndDispatch(func() { e.node.props["value"] = value }, "change", ui.NewEvent("change", value, e.Checked(), "", nil, nil))
 }
 
 // Check updates a checkbox's checked state and dispatches a "change" event.
 func (e *Element) Check(checked bool) {
-	e.node.props["checked"] = checked
-	e.dispatch("change", ui.NewEvent("change", e.Value(), checked, "", nil, nil))
+	e.setAndDispatch(func() { e.node.props["checked"] = checked }, "change", ui.NewEvent("change", e.Value(), checked, "", nil, nil))
 }
 
 // Submit dispatches a "submit" event to a form element.
@@ -267,7 +271,19 @@ func (e *Element) KeyDown(key string) {
 }
 
 func (e *Element) dispatch(eventName string, evt ui.Event) {
-	e.screen.host.fire(e.node.listeners[eventName], evt)
+	e.setAndDispatch(nil, eventName, evt)
+}
+
+// setAndDispatch applies the user's DOM change (if any) and fires the event in
+// one batch, so a flush from another goroutine can't land in between.
+func (e *Element) setAndDispatch(set func(), eventName string, evt ui.Event) {
+	h := e.screen.host
+	h.batch(func() {
+		if set != nil {
+			set()
+		}
+		h.fire(e.node.listeners[eventName], evt)
+	})
 }
 
 // DispatchDocument fires evt at document-level listeners (UseDocumentEvent,
@@ -276,7 +292,7 @@ func (e *Element) dispatch(eventName string, evt ui.Event) {
 //	screen.DispatchDocument(ui.Event{Type: "keydown", Key: "k", CtrlKey: true})
 //	screen.DispatchDocument(ui.Event{Type: "keydown", Key: "/", TargetEditable: true})
 func (s *Screen) DispatchDocument(evt ui.Event) {
-	s.host.fire(s.host.docListeners[evt.Type], evt)
+	s.host.batch(func() { s.host.fire(s.host.docListeners[evt.Type], evt) })
 }
 
 // Layout holds the element metrics DOMRef reads. The in-memory DOM has no
@@ -295,8 +311,8 @@ func (e *Element) ScrollTop() float64 { return e.node.scrollTop }
 // Scroll simulates the user scrolling the element to top: it updates the
 // offset (clamped to the Layout) and dispatches a "scroll" event.
 func (e *Element) Scroll(top float64) {
-	e.screen.host.SetScrollTop(e.node, top)
-	e.dispatch("scroll", ui.NewEvent("scroll", "", false, "", nil, nil))
+	h := e.screen.host
+	e.setAndDispatch(func() { h.SetScrollTop(e.node, top) }, "scroll", ui.NewEvent("scroll", "", false, "", nil, nil))
 }
 
 func findFirst(root *memNode, pred func(*memNode) bool) *memNode {

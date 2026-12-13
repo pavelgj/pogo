@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -37,6 +38,10 @@ type Client struct {
 	loading   bool
 	navErr    int
 	navErrMsg string
+	// navSeq numbers navigations; only the latest may commit, so a slow /a can't
+	// land after a newer /b. navAbort cancels the latest one's data fetch.
+	navSeq   uint64
+	navAbort context.CancelFunc
 
 	// head applies UseTitle/UseRootAttr/... to the live document; origAttrs holds
 	// each managed attribute's value from before the first write (nil if absent).
@@ -169,6 +174,7 @@ func (c *Client) Hydrate(selector string) {
 		return
 	}
 
+	c.seedOrigAttrs(doc)
 	c.head = &headManager{routeTitle: pageTitle(c.current), apply: c.applyHeadKey}
 	root := c.buildTree()
 	rt, err := ui.HydrateBrowser(selector, root)
@@ -313,9 +319,15 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 
 	c.mu.Lock()
 	curFull := formatFullURL(c.current.Path, c.current.RawQuery)
-	if mode != navReload && fullTarget == curFull && !c.loading {
+	// After a failed load the URL already points at the target; clicking the same
+	// link again should retry, not be swallowed as a no-op.
+	if mode != navReload && fullTarget == curFull && !c.loading && c.navErr == 0 {
 		c.mu.Unlock()
 		return
+	}
+	if mode == navPush && fullTarget == curFull {
+		// Retrying the current URL: don't stack a duplicate history entry.
+		mode = navReplace
 	}
 	if collectNavOptions(opts).shallow && targetPath == c.current.Path && !c.loading && c.navErr == 0 {
 		// Same page, new query: keep Props and Params, skip the loader.
@@ -327,6 +339,15 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 		}
 		return
 	}
+	// A newer navigation wins: abort the older fetch on the wire (its loader sees
+	// r.Context() cancelled) and let seq checks drop anything already in flight.
+	if c.navAbort != nil {
+		c.navAbort()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.navSeq++
+	seq := c.navSeq
+	c.navAbort = cancel
 	c.loading = true
 	appDataGen := c.appDataGen
 	c.mu.Unlock()
@@ -338,25 +359,33 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 	go func() {
 		encoded := js.Global().Call("encodeURIComponent", fullTarget).String()
 		dataURL := "/_pogo/data?path=" + encoded
-		status, raw, redirected, err := fetchText(dataURL)
+		status, raw, redirected, err := fetchText(ctx, dataURL)
+		if ctx.Err() != nil {
+			return // superseded; the newer navigation owns loading and the view
+		}
 		var next, failed PageData
 		// Middleware may answer a navigation fetch with something other than PageData
 		// (a plain 403, a redirect to an HTML login page, a proxy error page). Load the
 		// URL for real then, so the user sees exactly what a full page load shows.
 		if err == nil && (redirected || !decodePageData(raw, status, &next, &failed)) {
 			c.mu.Lock()
-			c.loading = false
+			latest := c.finishNav(seq)
 			c.mu.Unlock()
-			c.fullLoad(mode, fullTarget)
+			if latest {
+				c.fullLoad(mode, fullTarget)
+			}
 			return
 		}
 		if err == nil && failed.Status != 0 {
 			err = fmt.Errorf("%s", failed.Error)
 		}
 		if err != nil {
-			consoleError("pogo: navigation failed: " + err.Error())
 			c.mu.Lock()
-			c.loading = false
+			if !c.finishNav(seq) {
+				c.mu.Unlock()
+				return
+			}
+			consoleError("pogo: navigation failed: " + err.Error())
 			c.navErr = failed.Status
 			if c.navErr == 0 {
 				c.navErr = 500
@@ -383,13 +412,23 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 
 		if next.Redirect != "" {
 			c.mu.Lock()
-			c.loading = false
+			latest := c.finishNav(seq)
 			c.mu.Unlock()
+			if !latest {
+				return
+			}
 			// The server only sends local paths or http(s) URLs (see app.Redirect);
 			// re-check so nothing else ever reaches location.assign.
 			switch {
 			case isLocalPath(next.Redirect):
-				c.navigate(next.Redirect, navReplace)
+				// A push has not written to history yet, so keep navPush to preserve
+				// the origin page. Other modes already sit on the entry being
+				// redirected away from, so replace it.
+				redirMode := navReplace
+				if mode == navPush {
+					redirMode = navPush
+				}
+				c.navigate(next.Redirect, redirMode)
 			case isHTTPURL(next.Redirect):
 				c.fullLoad(mode, next.Redirect)
 			default:
@@ -401,15 +440,23 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 		if c.matchRoute(next.Path) == nil {
 			// The server served data for a page this client can't render; let the browser
 			// load it for real.
-			reportMissingRoutes(next.Path)
-			c.fullLoad(mode, fullTarget)
+			c.mu.Lock()
+			latest := c.finishNav(seq)
+			c.mu.Unlock()
+			if latest {
+				reportMissingRoutes(next.Path)
+				c.fullLoad(mode, fullTarget)
+			}
 			return
 		}
 
 		c.mu.Lock()
+		if !c.finishNav(seq) {
+			c.mu.Unlock()
+			return
+		}
 		next.AppData = c.keepClientAppData(appDataGen, next.AppData)
 		c.current = next
-		c.loading = false
 		c.navErr = 0
 		c.navErrMsg = ""
 		c.mu.Unlock()
@@ -420,6 +467,21 @@ func (c *Client) navigate(rawURL string, mode navMode, opts ...NavOption) {
 			c.rt.Update(c.buildTree())
 		}
 	}()
+}
+
+// finishNav reports whether navigation seq is still the latest and, if so, ends
+// it: clears loading and releases its context. Superseded navigations must not
+// touch client state. Call with c.mu held.
+func (c *Client) finishNav(seq uint64) bool {
+	if seq != c.navSeq {
+		return false
+	}
+	c.loading = false
+	if c.navAbort != nil {
+		c.navAbort()
+		c.navAbort = nil
+	}
+	return true
 }
 
 // decodePageData sorts a /_pogo/data response: a 2xx PageData goes to next, a pogo
@@ -500,6 +562,36 @@ func (c *Client) applyHead(pd PageData) {
 	}
 }
 
+// seedOrigAttrs loads the Document's own <html>/<body> attribute values that
+// SSR overrode (headBaseAttr), so unmounting the setter restores those rather
+// than the override the page loaded with.
+func (c *Client) seedOrigAttrs(doc js.Value) {
+	for _, t := range []struct {
+		target headTarget
+		el     js.Value
+	}{{headHTML, doc.Get("documentElement")}, {headBody, doc.Get("body")}} {
+		if t.el.IsNull() || t.el.IsUndefined() {
+			continue
+		}
+		raw := t.el.Call("getAttribute", headBaseAttr)
+		if raw.IsNull() {
+			continue
+		}
+		t.el.Call("removeAttribute", headBaseAttr)
+		var base map[string]*string
+		if err := wire.Unmarshal([]byte(raw.String()), &base); err != nil {
+			consoleError("pogo: bad " + headBaseAttr + ": " + err.Error())
+			continue
+		}
+		if c.origAttrs == nil {
+			c.origAttrs = map[headKey]*string{}
+		}
+		for name, v := range base {
+			c.origAttrs[headKey{target: t.target, name: name}] = v
+		}
+	}
+}
+
 // applyHeadKey writes one resolved head slot to the live document.
 func (c *Client) applyHeadKey(k headKey) {
 	doc := js.Global().Get("document")
@@ -515,8 +607,8 @@ func (c *Client) applyHeadKey(k headKey) {
 		}
 		cur := el.Call("getAttribute", k.name)
 		if _, seen := c.origAttrs[k]; !seen {
-			// After SSR this may already be a collected value rather than the
-			// Document's own; it is what the page loaded with either way.
+			// Not seeded from headBaseAttr, so SSR didn't override it: the
+			// live value is the Document's own.
 			var orig *string
 			if !cur.IsNull() {
 				s := cur.String()
@@ -543,7 +635,8 @@ func (c *Client) applyHeadKey(k headKey) {
 }
 
 // fetchText GETs urlStr. redirected reports whether fetch followed a redirect.
-func fetchText(urlStr string) (status int, body []byte, redirected bool, err error) {
+// Cancelling ctx aborts the request on the wire and returns ctx.Err().
+func fetchText(ctx context.Context, urlStr string) (status int, body []byte, redirected bool, err error) {
 	type res struct {
 		status     int
 		body       []byte
@@ -584,8 +677,10 @@ func fetchText(urlStr string) (status int, body []byte, redirected bool, err err
 		return nil
 	})
 
+	abort := js.Global().Get("AbortController").New()
 	opts := js.Global().Get("Object").New()
 	opts.Set("credentials", "same-origin")
+	opts.Set("signal", abort.Get("signal"))
 	if extra := rpc.ExtraHeaders(); len(extra) > 0 {
 		headers := js.Global().Get("Object").New()
 		for k, v := range extra {
@@ -595,9 +690,20 @@ func fetchText(urlStr string) (status int, body []byte, redirected bool, err err
 	}
 
 	js.Global().Call("fetch", urlStr, opts).Call("then", onResp, onRespErr)
-	r := <-ch
-	release()
-	return r.status, r.body, r.redirected, r.err
+	select {
+	case <-ctx.Done():
+		// abort() rejects whichever promise is pending, which feeds ch; release the
+		// callbacks then.
+		abort.Call("abort")
+		go func() {
+			<-ch
+			release()
+		}()
+		return 0, nil, false, ctx.Err()
+	case r := <-ch:
+		release()
+		return r.status, r.body, r.redirected, r.err
+	}
 }
 
 func consoleError(msg string) {

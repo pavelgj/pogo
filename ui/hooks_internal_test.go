@@ -21,6 +21,23 @@ func TestValuesEqualSameSliceSkipsWalk(t *testing.T) {
 	}
 }
 
+func TestValuesEqualInterfaceHoldingSlice(t *testing.T) {
+	// The static types are comparable, but == would panic on the slice inside.
+	type box struct{ M any }
+	if !valuesEqual(box{[]int{1}}, box{[]int{1}}) {
+		t.Fatal("equal contents should compare equal")
+	}
+	if valuesEqual(box{[]int{1}}, box{[]int{2}}) {
+		t.Fatal("different contents should differ")
+	}
+	if !valuesEqual([2]any{1, map[string]int{"a": 1}}, [2]any{1, map[string]int{"a": 1}}) {
+		t.Fatal("arrays of interfaces holding maps should compare by content")
+	}
+	if !valuesEqual(box{"x"}, box{"x"}) || valuesEqual(box{"x"}, box{"y"}) {
+		t.Fatal("comparable contents should still use ==")
+	}
+}
+
 func TestHotkeyMatching(t *testing.T) {
 	key := func(k string, mods ...string) Event {
 		e := Event{Type: "keydown", Key: k}

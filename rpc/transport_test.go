@@ -4,6 +4,7 @@ package rpc
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,6 +63,48 @@ func TestGETCarriesRequestInQuery(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("bad q: status %d, want 400", resp.StatusCode)
+	}
+}
+
+// GET requests are cached by URL, so the body must never reach the handler, and
+// ?q= counts against MaxBodyBytes like a body would.
+func TestGETIgnoresBodyAndCapsQuery(t *testing.T) {
+	ep := Define[searchReq, searchResp]("GET", "/api/search")
+	mux := http.NewServeMux()
+	HandleWithOptions(mux, ep, func(_ context.Context, req searchReq) (searchResp, error) {
+		return searchResp{Echo: req}, nil
+	}, HandlerOptions{MaxBodyBytes: 64})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	status := func(target, body string) int {
+		t.Helper()
+		var rdr io.Reader = http.NoBody
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+target, rdr)
+		req.Header.Set("Content-Type", "text/plain")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if got := status("/api/search", `{"path":"/poison"}`); got != http.StatusBadRequest {
+		t.Errorf("fat GET: status %d, want 400", got)
+	}
+	if got := status("/api/search?q=%7B%7D", `{"path":"/poison"}`); got != http.StatusBadRequest {
+		t.Errorf("fat GET with q: status %d, want 400", got)
+	}
+	long := `{"path":"` + strings.Repeat("a", 80) + `"}`
+	if got := status("/api/search?q="+long, ""); got != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized q: status %d, want 413", got)
+	}
+	if got := status(`/api/search?q={"limit":1}`, ""); got != http.StatusOK {
+		t.Errorf("small q: status %d, want 200", got)
 	}
 }
 

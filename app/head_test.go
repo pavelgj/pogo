@@ -53,16 +53,18 @@ func TestHeadHooksSSR(t *testing.T) {
 		not  []string
 	}{
 		{"/plain", []string{
-			`<html data-theme="dark" lang="en">`,
+			// Layout's data-theme overrides the Document's; the base records it.
+			`<html data-pogo-base="{&#34;data-theme&#34;:&#34;light&#34;}" data-theme="dark" lang="en">`,
 			`<title>Plain - site</title>`,
 			`<body class="base">`,
 			// The payload keeps the route title; the client applies the template.
 			`"title":"Plain"`,
 		}, []string{`data-unset`}},
 		{"/override", []string{
-			`<html data-theme="sepia" lang="en">`,
+			`<html data-pogo-base="{&#34;data-theme&#34;:&#34;light&#34;}" data-theme="sepia" lang="en">`,
 			`<title>Custom - site</title>`,
-			`<body class="modal-open">`,
+			// class is replaced, not merged; the client restores "base" later.
+			`<body class="modal-open" data-pogo-base="{&#34;class&#34;:&#34;base&#34;}">`,
 			`"title":"Override"`,
 		}, nil},
 		{"/empty-title", []string{`<title>Route title - site</title>`}, nil},
@@ -87,7 +89,11 @@ func TestDefaultDocumentHeadAttrs(t *testing.T) {
 	srv := app.NewServer(app.ServerConfig{Layout: headLayout})
 	srv.HandleRoute(headOverrideR, nil)
 	_, body := getBody(t, srv.Handler(), "/override")
-	for _, w := range []string{`<html data-theme="sepia" lang="en">`, `<body class="modal-open">`} {
+	// The default Document has no data-theme or body class, so the base is null.
+	for _, w := range []string{
+		`<html data-pogo-base="{&#34;data-theme&#34;:null}" data-theme="sepia" lang="en">`,
+		`<body class="modal-open" data-pogo-base="{&#34;class&#34;:null}">`,
+	} {
 		if !strings.Contains(body, w) {
 			t.Errorf("missing %q in:\n%s", w, body)
 		}

@@ -64,7 +64,8 @@ func parseSSRHTML(container *memNode, src string) {
 		tag := strings.ToLower(rawTag)
 		ns := ""
 		// SVG children keep their case (linearGradient, foreignObject) to match ui.SVG* tags.
-		if parent.ns == ui.SVGNamespace || tag == "svg" {
+		// foreignObject children are HTML again, as in the browser.
+		if (parent.ns == ui.SVGNamespace && !strings.EqualFold(parent.tag, "foreignObject")) || tag == "svg" {
 			ns = ui.SVGNamespace
 			if tag != "svg" {
 				tag = rawTag
@@ -106,7 +107,11 @@ func parseSSRHTML(container *memNode, src string) {
 			for i < n && src[i] != '=' && src[i] != '>' && src[i] != '/' && !isSpace(src[i]) {
 				i++
 			}
-			attrName := strings.ToLower(src[nameStart:i])
+			// SVG attributes are case-sensitive (viewBox); HTML ones fold to lowercase.
+			attrName := src[nameStart:i]
+			if ns != ui.SVGNamespace {
+				attrName = strings.ToLower(attrName)
+			}
 			for i < n && isSpace(src[i]) {
 				i++
 			}

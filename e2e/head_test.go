@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"regexp"
 	"testing"
@@ -71,4 +72,38 @@ func testHead(t *testing.T, app *harness.App) {
 	p.AllowErrors("navigation failed: Page not found")
 	p.Click(tid("nav-missing"))
 	p.WaitEval(`document.title === "404 - Not Found - testapp"`)
+
+	// Loaded straight into /lab, SSR renders the page's body attrs over the
+	// Document's own; leaving the page must restore the Document's, not keep the
+	// values the page was loaded with.
+	p.Goto("/lab?preview=contrast")
+	body := func(class, page string) {
+		t.Helper()
+		p.WaitEval(fmt.Sprintf(`document.body.className === %q && (document.body.dataset.page ?? "") === %q`, class, page))
+	}
+	body("testapp-body lab-body", "lab")
+	p.WaitEval(previewIs("contrast"))
+	p.MustEval(`!document.querySelector("[data-pogo-base]")`) // consumed on hydration
+	p.Click(tid("nav-about"))
+	body("testapp-body", "")
+	p.MustEval(`!document.body.hasAttribute("data-page")`)
+	p.Click(tid("nav-lab"))
+	body("testapp-body lab-body", "lab")
+	p.Click(tid("nav-about"))
+	body("testapp-body", "")
+
+	// Back into /lab?preview=contrast mounts the page on the client (no SSR to
+	// hydrate), and the select must still show the seeded value.
+	p.Back()
+	p.WaitPath("/lab")
+	p.Back()
+	p.WaitPath("/about")
+	p.Back()
+	p.WaitPath("/lab?preview=contrast")
+	p.WaitEval(previewIs("contrast"))
+	theme("contrast")
+}
+
+func previewIs(v string) string {
+	return fmt.Sprintf(`document.querySelector('[data-testid="preview-theme"]').value === %q`, v)
 }

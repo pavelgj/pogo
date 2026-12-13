@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -115,17 +116,33 @@ func main() {
 		}
 		return shared.AccountProps{Secret: "LAUNCH-42", ClientToken: s.clientToken}, nil
 	})
+	// /lab?slowMs=N delays the loader so tests can supersede the navigation;
+	// labCancelled counts loads that saw the client abort.
+	var labCancelled atomic.Int64
 	srv.HandleRoute(shared.LabRoute, func(ctx context.Context, r *http.Request) (shared.LabProps, error) {
-		return shared.LabProps{Initial: shared.Payload{
-			Text:     "héllo <b>",
-			Bytes:    []byte{0, 1, 2, 255},
-			Raw:      wire.RawMessage(`{"k":[1,2]}`),
-			NilSlice: nil,
-			Empty:    []string{},
-			Labels:   map[string]int{"a": 1, "b": 2},
-			Large:    shared.LargeInt,
-			Secret:   "server-only",
-		}}, nil
+		q := r.URL.Query()
+		if ms, _ := strconv.Atoi(q.Get("slowMs")); ms > 0 {
+			select {
+			case <-ctx.Done():
+				labCancelled.Add(1)
+				return shared.LabProps{}, ctx.Err()
+			case <-time.After(time.Duration(min(ms, 5000)) * time.Millisecond):
+			}
+		}
+		return shared.LabProps{
+			Preview:        q.Get("preview"),
+			CancelledLoads: int(labCancelled.Load()),
+			Initial: shared.Payload{
+				Text:     "héllo <b>",
+				Bytes:    []byte{0, 1, 2, 255},
+				Raw:      wire.RawMessage(`{"k":[1,2]}`),
+				NilSlice: nil,
+				Empty:    []string{},
+				Labels:   map[string]int{"a": 1, "b": 2},
+				Large:    shared.LargeInt,
+				Secret:   "server-only",
+			},
+		}, nil
 	})
 	// /live: loaderRuns shows whether a navigation ran the loader, statsSeq counts
 	// RPC calls so polling is observable.

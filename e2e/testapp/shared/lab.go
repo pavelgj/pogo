@@ -21,8 +21,15 @@ func LabPage(c *ui.Ctx, props LabProps) ui.Node {
 	target, setTarget := c.UseState("")
 	// A nested UseRootAttr outranks Layout's while this page is mounted. "" means
 	// no opinion, so the hook runs unconditionally and Layout's theme shows through.
-	preview, setPreview := c.UseState("")
+	// ?preview= seeds the select, which must show it even when the page is mounted
+	// on the client (Back into /lab), not just hydrated.
+	preview, setPreview := c.UseState(props.Preview)
 	app.UseRootAttr(c, "data-theme", preview)
+	// Body attrs are restored to the Document's own values on unmount, even when
+	// /lab was the page SSR rendered them into. Values replace rather than merge,
+	// so data-* suits page state; the class override has to repeat the base class.
+	app.UseBodyAttr(c, "data-page", "lab")
+	app.UseBodyAttr(c, "class", "testapp-body lab-body")
 	runEcho := func() {
 		note := "hi"
 		req := Payload{
@@ -42,6 +49,9 @@ func LabPage(c *ui.Ctx, props LabProps) ui.Node {
 	return ui.Section(ui.Class("stack"),
 		ui.H1(ui.Text("Lab")),
 		ui.P(ui.Data("testid", "lab-initial"), ui.Text(describePayload(props.Initial))),
+		ui.P(ui.Data("testid", "lab-cancelled"), ui.Text(fmt.Sprintf("cancelled loads: %d", props.CancelledLoads))),
+		// The loader holds this one for 1.5s, so tests can supersede it mid-flight.
+		app.Link("/lab?slowMs=1500", ui.Data("testid", "nav-slow"), ui.Text("Slow reload")),
 		ui.Button(ui.Data("testid", "run-echo"), ui.OnClick(runEcho), ui.Text("Echo")),
 		ui.If(echoed != "", ui.P(ui.Data("testid", "echo-result"), ui.Text(echoed))),
 		ui.If(echo.Err != nil, ui.P(ui.Data("testid", "echo-error"), ui.Text(fmt.Sprint(echo.Err)))),

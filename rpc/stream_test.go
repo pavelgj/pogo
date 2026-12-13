@@ -161,6 +161,30 @@ func TestStreamKeepaliveAndHeaders(t *testing.T) {
 	}
 }
 
+func TestStreamKeepaliveBeforeFirstSend(t *testing.T) {
+	defer rpc.SetStreamKeepalive(10 * time.Millisecond)()
+	mux := http.NewServeMux()
+	rpc.HandleStream(mux, countRPC, func(ctx context.Context, _ countReq, send func(countChunk) error) (countResp, error) {
+		time.Sleep(60 * time.Millisecond) // e.g. an LLM thinking before its first token
+		if err := send(countChunk{I: 1}); err != nil {
+			return countResp{}, err
+		}
+		return countResp{Total: 1}, nil
+	})
+	serveStream(t, mux)
+
+	res, err := http.Post(rpc.DefaultBaseURL+"/api/count", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	ka, data := strings.Index(string(body), ": keepalive\n\n"), strings.Index(string(body), "data:")
+	if ka < 0 || data < 0 || ka > data {
+		t.Fatalf("want a keepalive before the first chunk, got %q", body)
+	}
+}
+
 func TestStreamConcurrentSends(t *testing.T) {
 	mux := http.NewServeMux()
 	rpc.HandleStream(mux, countRPC, func(ctx context.Context, _ countReq, send func(countChunk) error) (countResp, error) {

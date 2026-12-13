@@ -92,6 +92,13 @@ func errorEvent(status int, msg string) []byte {
 // sseParser splits a text/event-stream into event data payloads. It handles
 // events split across reads, CRLF/CR line endings, multi-line data and comments;
 // other fields (event, id, retry) are ignored since pogo doesn't send them.
+// maxSSEEvent caps one event (its data plus any partial line) so a broken or
+// hostile server can't grow client memory without bound. Chunks are JSON
+// values, so anything near this size is a bug rather than a payload.
+const maxSSEEvent = 8 << 20
+
+var errSSEEventTooLarge = errors.New("rpc: stream event exceeds 8 MiB")
+
 type sseParser struct {
 	line    []byte // partial line carried over between feeds
 	data    []byte
@@ -113,9 +120,12 @@ func (s *sseParser) feed(p []byte, emit func(data []byte) error) error {
 		i := bytes.IndexAny(p, "\r\n")
 		if i < 0 {
 			s.line = append(s.line, p...)
-			return nil
+			return s.checkSize()
 		}
 		s.line = append(s.line, p[:i]...)
+		if err := s.checkSize(); err != nil {
+			return err
+		}
 		if p[i] == '\r' {
 			if i+1 < len(p) {
 				if p[i+1] == '\n' {
@@ -162,6 +172,13 @@ func (s *sseParser) processLine(line []byte, emit func([]byte) error) error {
 	}
 	s.data = append(s.data, value...)
 	s.hasData = true
+	return s.checkSize()
+}
+
+func (s *sseParser) checkSize() error {
+	if len(s.line)+len(s.data) > maxSSEEvent {
+		return errSSEEventTooLarge
+	}
 	return nil
 }
 

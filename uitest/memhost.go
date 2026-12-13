@@ -5,6 +5,7 @@ import (
 	"maps"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pavelgj/pogo/ui"
@@ -29,9 +30,15 @@ type memNode struct {
 }
 
 type memHost struct {
+	// tree serializes work on the in-memory DOM, which is single-threaded like
+	// a browser's. Setters may run on other goroutines (RPC results, real
+	// timers), so ScheduleFlush never blocks: it queues the flush, and whoever
+	// holds tree runs the queue before releasing it.
+	tree    sync.Mutex
+	pendMu  sync.Mutex
+	pending []func()
+
 	nextListenerID int
-	batchDepth     int
-	pendingFlushes []func()
 	focused        *memNode
 	mismatches     []string
 	clock          *Clock
@@ -130,14 +137,13 @@ func (h *memHost) AddDocumentListener(event string, handler func(ui.Event)) func
 
 func (h *memHost) AppleKeyboard() bool { return h.appleKeyboard }
 
-// fire runs listeners in a batch so their state updates flush once.
+// fire runs listeners. The caller holds the tree (a batch, or runtime work
+// like DOMRef.Close), so their state updates flush once afterwards.
 func (h *memHost) fire(listeners []listenerEntry, evt ui.Event) {
-	h.batch(func() {
-		// Copy in case a handler re-renders and changes the listener list.
-		for _, entry := range append([]listenerEntry(nil), listeners...) {
-			entry.fn(evt)
-		}
-	})
+	// Copy in case a handler re-renders and changes the listener list.
+	for _, entry := range append([]listenerEntry(nil), listeners...) {
+		entry.fn(evt)
+	}
 }
 
 func removeListener(list []listenerEntry, id int) []listenerEntry {
@@ -177,6 +183,10 @@ func (h *memHost) SetProp(node ui.HostNode, name string, value any) {
 	n := node.(*memNode)
 	if n.props == nil {
 		n.props = make(map[string]any)
+	}
+	if s, ok := value.(string); ok && name == "value" && n.tag == "select" && !hasOption(n, s) {
+		// Like a browser: a value no <option> carries (yet) selects nothing.
+		value = ""
 	}
 	n.props[name] = value
 	if name == "innerHTML" {
@@ -264,7 +274,8 @@ func (h *memHost) NextSibling(node ui.HostNode) ui.HostNode {
 }
 
 func (h *memHost) NodeTag(node ui.HostNode) string {
-	return node.(*memNode).tag
+	// Lowercase like BrowserHost, even for parsed camelCase SVG tags.
+	return strings.ToLower(node.(*memNode).tag)
 }
 
 func (h *memHost) SameNode(a, b ui.HostNode) bool {
@@ -272,26 +283,90 @@ func (h *memHost) SameNode(a, b ui.HostNode) bool {
 }
 
 func (h *memHost) ScheduleFlush(fn func()) {
-	if h.batchDepth > 0 {
-		h.pendingFlushes = append(h.pendingFlushes, fn)
-		return
+	h.pendMu.Lock()
+	h.pending = append(h.pending, fn)
+	h.pendMu.Unlock()
+	if h.tree.TryLock() {
+		h.runAndRelease(nil)
 	}
+}
+
+// batch runs fn holding the tree, then the flushes scheduled meanwhile (from
+// any goroutine), so a handler's state updates re-render once. Not reentrant:
+// calling a Screen or Element action from inside a handler deadlocks.
+func (h *memHost) batch(fn func()) {
+	h.tree.Lock()
+	h.runAndRelease(fn)
+}
+
+// read runs fn holding the tree, so queries don't see a half-applied flush.
+func (h *memHost) read(fn func()) {
+	h.tree.Lock()
+	defer h.tree.Unlock()
 	fn()
 }
 
-func (h *memHost) batch(fn func()) {
-	h.batchDepth++
-	fn()
-	h.batchDepth--
-	if h.batchDepth == 0 {
-		for len(h.pendingFlushes) > 0 {
-			flushes := h.pendingFlushes
-			h.pendingFlushes = nil
-			for _, f := range flushes {
-				f()
+func (h *memHost) runAndRelease(fn func()) {
+	for {
+		released := false
+		func() {
+			// A panicking handler or render fails the test; unlock so cleanup
+			// (Unmount, deferred queries) doesn't hang.
+			defer func() {
+				if !released {
+					h.tree.Unlock()
+				}
+			}()
+			if fn != nil {
+				fn()
+			}
+			for {
+				h.pendMu.Lock()
+				fns := h.pending
+				h.pending = nil
+				h.pendMu.Unlock()
+				if len(fns) == 0 {
+					break
+				}
+				for _, f := range fns {
+					f()
+				}
+			}
+			released = true
+			h.tree.Unlock()
+		}()
+		// A flush queued between the last drain and Unlock found the tree
+		// busy; take it back unless another goroutine already has.
+		h.pendMu.Lock()
+		more := len(h.pending) > 0
+		h.pendMu.Unlock()
+		if !more || !h.tree.TryLock() {
+			return
+		}
+		fn = nil
+	}
+}
+
+// hasOption reports whether an <option> under n has value v (its value
+// attribute, or its text when it has none).
+func hasOption(n *memNode, v string) bool {
+	for _, ch := range n.children {
+		if ch.tag == "option" {
+			ov, ok := ch.attrs["value"]
+			if !ok {
+				var b strings.Builder
+				ch.textContent(&b)
+				ov = b.String()
+			}
+			if ov == v {
+				return true
 			}
 		}
+		if hasOption(ch, v) {
+			return true
+		}
 	}
+	return false
 }
 
 func (n *memNode) textContent(b *strings.Builder) {

@@ -75,6 +75,10 @@ type Payload struct {
 
 type LabProps struct {
 	Initial Payload `json:"initial"`
+	// Preview seeds the preview-theme select from ?preview=.
+	Preview string `json:"preview"`
+	// CancelledLoads counts ?slowMs= loads whose navigation was superseded.
+	CancelledLoads int `json:"cancelledLoads"`
 }
 
 // Route titles are bare; Layout's UseTitleTemplate appends " - testapp".

@@ -17,7 +17,9 @@ import (
 
 // streamKeepalive is how long a stream may sit idle before the server writes an
 // SSE comment, so proxies and load balancers don't drop a slow handler (e.g. an
-// LLM thinking before its first token). A var so tests can shorten it.
+// LLM thinking before its first token). The idle clock starts when the handler
+// does, so a handler that is slow to send its first chunk also gets keepalives
+// (the first one commits the SSE headers). A var so tests can shorten it.
 var streamKeepalive = 15 * time.Second
 
 // HandleStream registers a streaming RPC handler on mux for ep with default
@@ -36,7 +38,8 @@ var streamKeepalive = 15 * time.Second
 //
 // Errors returned before the first send become a normal JSON error response with
 // the real status code; later ones are sent in-band. SetCookie and SetHeader only
-// take effect before the first send, since that commits the response headers.
+// take effect before the first send, since that commits the response headers. A
+// handler that stays silent for 15s gets a keepalive, which commits them too.
 func HandleStream[Req, Chunk, Resp any](mux *http.ServeMux, ep StreamEndpoint[Req, Chunk, Resp], fn func(context.Context, Req, func(Chunk) error) (Resp, error)) {
 	HandleStreamWithOptions(mux, ep, fn, HandlerOptions{})
 }
@@ -59,7 +62,8 @@ func HandleStreamWithOptions[Req, Chunk, Resp any](mux *http.ServeMux, ep Stream
 			return
 		}
 		ctx := WithResponseWriter(r.Context(), w)
-		sw := &streamWriter{w: w, rc: http.NewResponseController(w), stop: make(chan struct{})}
+		sw := &streamWriter{w: w, rc: http.NewResponseController(w), stop: make(chan struct{}), lastWrite: time.Now()}
+		go sw.keepalive(streamKeepalive)
 		send := func(ch Chunk) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -117,7 +121,7 @@ func callStreamHandler[Req, Chunk, Resp any](ctx context.Context, r *http.Reques
 
 // streamWriter serializes writes from the handler (send may be called from
 // several goroutines) and the keepalive ticker, and commits the SSE headers on
-// the first write.
+// the first write (a chunk or a keepalive).
 type streamWriter struct {
 	mu        sync.Mutex
 	w         http.ResponseWriter
@@ -150,7 +154,6 @@ func (s *streamWriter) startLocked() {
 	// Disables response buffering in nginx (and proxies that honor it).
 	h.Set("X-Accel-Buffering", "no")
 	s.w.WriteHeader(http.StatusOK)
-	go s.keepalive(streamKeepalive)
 }
 
 func (s *streamWriter) writeLocked(b []byte) error {
@@ -185,6 +188,9 @@ func (s *streamWriter) keepalive(interval time.Duration) {
 		case <-t.C:
 			s.mu.Lock()
 			if !s.closed && time.Since(s.lastWrite) >= interval {
+				if !s.started {
+					s.startLocked()
+				}
 				_ = s.writeLocked([]byte(": keepalive\n\n"))
 			}
 			s.mu.Unlock()

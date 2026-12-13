@@ -13,16 +13,15 @@ func (rt *Runtime) hydrateAttrs(f *fiber, dom HostNode, el *Element) {
 	h, ok := rt.host.(HostHydrator)
 	if !ok {
 		for _, a := range el.attrs {
-			rt.host.SetAttr(dom, a.name, a.value)
+			if !skipValueAttr(el, a.name) {
+				rt.host.SetAttr(dom, a.name, a.value)
+			}
 		}
 		return
 	}
 	have := h.Attrs(dom)
-	// SSR renders textarea/select values as content or a selected <option>, not
-	// as a value attribute (see renderSSR).
-	formValue := el.tag == "textarea" || el.tag == "select"
 	for _, a := range el.attrs {
-		if formValue && a.name == "value" {
+		if skipValueAttr(el, a.name) {
 			continue
 		}
 		v, ok := have[a.name]

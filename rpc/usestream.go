@@ -1,10 +1,6 @@
 package rpc
 
-import (
-	"context"
-
-	"github.com/pavelgj/pogo/ui"
-)
+import "github.com/pavelgj/pogo/ui"
 
 // Stream tracks the pending/error state of a streaming RPC endpoint inside a
 // component. See UseStream.
@@ -54,30 +50,29 @@ func (s *Stream[Req, Chunk, Resp]) Cancel() {
 func UseStream[Req, Chunk, Resp any](c *ui.Ctx, ep StreamEndpoint[Req, Chunk, Resp]) *Stream[Req, Chunk, Resp] {
 	pending, setPending := c.UseState(false)
 	errVal, setErr := c.UseState[error](nil)
-	alive := c.UseRef(true)
-	calls := c.UseRef(&inflight{cancels: map[int]context.CancelFunc{}})
+	calls := c.UseRef(newInflight())
 
 	c.UseEffect(func() func() {
-		alive.Current = true
-		return func() {
-			alive.Current = false
-			calls.Current.cancelAll()
-		}
+		calls.Current.open()
+		return calls.Current.close
 	})
 
 	exec := func(req Req, onChunk func(Chunk), onDone func(Resp)) {
 		f := calls.Current
-		id, ctx := f.start()
+		id, ctx, ok := f.start()
+		if !ok {
+			return
+		}
 		setPending(true)
 		setErr(nil)
 		finish := func() {
 			resp, err := ep.Stream(ctx, req, func(ch Chunk) {
-				if onChunk != nil && f.live(id) && alive.Current {
+				if onChunk != nil && f.live(id) {
 					onChunk(ch)
 				}
 			})
 			live, remaining := f.done(id)
-			if !live || !alive.Current {
+			if !live {
 				return
 			}
 			setPending(remaining > 0)
@@ -104,7 +99,7 @@ func UseStream[Req, Chunk, Resp any](c *ui.Ctx, ep StreamEndpoint[Req, Chunk, Re
 		run:     exec,
 		cancel: func() {
 			calls.Current.cancelAll()
-			if alive.Current {
+			if !calls.Current.isClosed() {
 				setPending(false)
 			}
 		},

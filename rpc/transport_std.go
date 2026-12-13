@@ -116,8 +116,8 @@ const DefaultMaxBodyBytes int64 = 1 << 20
 
 // HandlerOptions tunes how HandleWithOptions decodes requests and reports errors.
 type HandlerOptions struct {
-	// MaxBodyBytes caps the JSON request body; larger bodies get 413. 0 means
-	// DefaultMaxBodyBytes and a negative value disables the limit.
+	// MaxBodyBytes caps the JSON request body (or a GET's ?q=); larger requests
+	// get 413. 0 means DefaultMaxBodyBytes and a negative value disables the limit.
 	MaxBodyBytes int64
 	// ExposeErrors sends untyped handler errors to the client verbatim (meant for
 	// development). Otherwise clients get a generic "Internal server error" and the
@@ -170,17 +170,34 @@ func HandleWithOptions[Req, Resp any](mux *http.ServeMux, ep Endpoint[Req, Resp]
 // decodeRequest reads Req from ?q= (GET/HEAD) or the JSON body, writing the error
 // response and returning false on failure.
 func decodeRequest(w http.ResponseWriter, r *http.Request, limit int64, req any) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isJSONContentType(r.Header.Get("Content-Type")) {
-		writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-		return false
-	}
-	if q, ok := r.URL.Query()["q"]; ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		// Endpoint.Call sends GET requests as ?q=<json> (see requestTarget).
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		// Endpoint.Call sends GET requests as ?q=<json> (see requestTarget), or no
+		// ?q= at all for a zero Req. The body is never read: caches key GETs on the
+		// URL alone, so a decoded body would let one client poison another's
+		// cached response.
+		if r.ContentLength != 0 {
+			writeJSONError(w, http.StatusBadRequest, r.Method+" requests must not have a body; send the request as ?q=")
+			return false
+		}
+		q, ok := r.URL.Query()["q"]
+		if !ok {
+			return true
+		}
+		if limit > 0 && int64(len(q[0])) > limit {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request exceeds %d bytes", limit))
+			return false
+		}
 		if status, msg := decodeJSONBody(strings.NewReader(q[0]), req); status != 0 {
 			writeJSONError(w, status, msg)
 			return false
 		}
-	} else if r.Body != nil && r.ContentLength != 0 {
+		return true
+	}
+	if !isJSONContentType(r.Header.Get("Content-Type")) {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	if r.Body != nil && r.ContentLength != 0 {
 		body := r.Body
 		if limit > 0 {
 			body = http.MaxBytesReader(w, r.Body, limit)

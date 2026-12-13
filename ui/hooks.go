@@ -177,10 +177,12 @@ type effectSlot struct {
 	always  bool
 }
 
+const errHookAfterRender = "ui: hook called after the component's render returned (in an effect, cleanup, event handler or goroutine). " +
+	"Hooks must run during render: read what you need there (or keep it in a Ref) and use that value instead"
+
 func (c *Ctx) nextSlot(init func() any) any {
 	if c.done {
-		panic("ui: hook called after the component's render returned (in an effect, cleanup, event handler or goroutine). " +
-			"Hooks must run during render: read what you need there (or keep it in a Ref) and use that value instead")
+		panic(errHookAfterRender)
 	}
 	idx := c.cursor
 	c.cursor++
@@ -378,6 +380,11 @@ func (c *Ctx) UseHydrated() bool {
 
 // UseContext reads the nearest ancestor Context[T] value, or returns its default.
 func (c *Ctx) UseContext[T any](ctx *Context[T]) T {
+	// UseContext takes no slot, so check here: read later, it would silently
+	// return the value from render time.
+	if c.done {
+		panic(errHookAfterRender)
+	}
 	if c.ctxValues != nil {
 		if raw, ok := c.ctxValues[ctx.id]; ok {
 			if typed, ok := raw.(T); ok {
@@ -420,7 +427,10 @@ func valuesEqual(a, b any) bool {
 	if ta != tb {
 		return false
 	}
-	if ta.Comparable() {
+	// Type.Comparable is true for structs and arrays holding interfaces, yet ==
+	// panics when those hold a slice, map or func; Value.Comparable checks the
+	// dynamic contents.
+	if ta.Comparable() && reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() {
 		return a == b
 	}
 	// The same slice passed again (same backing array and length) is equal

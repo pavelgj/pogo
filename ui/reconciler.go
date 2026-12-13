@@ -2,6 +2,7 @@ package ui
 
 import (
 	"maps"
+	"strings"
 	"sync"
 )
 
@@ -46,7 +47,7 @@ type fiber struct {
 	eventSlots []*eventSlot
 	domRef     *DOMRef
 	caughtErr  any
-	unmounted  bool
+	unmounted  bool // guarded by Runtime.mu
 }
 
 type hydrateCursor struct {
@@ -166,7 +167,7 @@ func (rt *Runtime) Flush() {
 		rt.mu.Unlock()
 
 		for _, f := range batch {
-			if f.unmounted || f.node.kind != KindComponent {
+			if rt.isUnmounted(f) || f.node.kind != KindComponent {
 				continue
 			}
 			rt.rerenderComponent(f)
@@ -271,7 +272,7 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 	case KindElement:
 		el := n.el
 		ns := el.ns
-		if ns == "" && parent != nil && parent.node.kind == KindElement && parent.node.el.ns == SVGNamespace && parent.node.el.tag != "foreignobject" {
+		if ns == "" && parent != nil && parent.node.kind == KindElement && parent.node.el.ns == SVGNamespace && !strings.EqualFold(parent.node.el.tag, "foreignObject") {
 			ns = SVGNamespace
 		}
 		var dom HostNode
@@ -282,10 +283,9 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 		}
 		f.hostNode = dom
 		for _, a := range el.attrs {
-			rt.host.SetAttr(dom, a.name, a.value)
-		}
-		for _, p := range el.props {
-			rt.host.SetProp(dom, p.name, p.value)
+			if !skipValueAttr(el, a.name) {
+				rt.host.SetAttr(dom, a.name, a.value)
+			}
 		}
 		rt.attachEvents(f, el.events)
 		rt.bindRef(f, el.domRef)
@@ -300,6 +300,7 @@ func (rt *Runtime) mountFiber(n Node, parent *fiber, parentHost HostNode, ctxVal
 				f.children[i] = rt.mountFiber(ch, f, dom, ctxValues, nil)
 			}
 		}
+		rt.setProps(dom, el, false)
 		rt.host.InsertBefore(parentHost, dom, anchor)
 		return f
 
@@ -382,21 +383,17 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 
 	case KindElement:
 		el := n.el
-		if cursor.current != nil && rt.host.NodeTag(cursor.current) == el.tag {
+		// NodeTag is lowercase while SVG builders keep camelCase (linearGradient).
+		if cursor.current != nil && strings.EqualFold(rt.host.NodeTag(cursor.current), el.tag) {
 			dom := cursor.current
 			cursor.current = rt.host.NextSibling(cursor.current)
 			f.hostNode = dom
 			rt.hydrateAttrs(f, dom, el)
-			for _, p := range el.props {
-				if p.name == "innerHTML" {
-					continue // SSR already populated innerHTML
-				}
-				rt.host.SetProp(dom, p.name, p.value)
-			}
 			rt.attachEvents(f, el.events)
 			rt.bindRef(f, el.domRef)
 
 			if el.hasRaw {
+				rt.setProps(dom, el, true) // SSR already populated innerHTML
 				return f
 			}
 
@@ -415,6 +412,7 @@ func (rt *Runtime) hydrateFiber(n Node, parent *fiber, parentHost HostNode, ctxV
 				rt.host.RemoveChild(dom, childCursor.current)
 				childCursor.current = next
 			}
+			rt.setProps(dom, el, false)
 			return f
 		}
 		return rt.mountFiber(n, parent, parentHost, ctxValues, cursor.current)
@@ -511,6 +509,8 @@ func (rt *Runtime) reconcileFiber(old *fiber, next Node, parent *fiber, parentHo
 		if !next.el.hasRaw {
 			old.children = rt.reconcileChildren(old.children, next.el.children, old, old.hostNode, ctxValues, nil)
 		}
+		// Always sync controlled DOM props (the user may have edited an <input> live).
+		rt.setProps(old.hostNode, next.el, false)
 		return old
 
 	case KindFragment:
@@ -750,18 +750,35 @@ func (rt *Runtime) patchElement(f *fiber, next *Element) {
 	}
 	// Set added or changed attributes.
 	for _, na := range next.attrs {
+		if skipValueAttr(next, na.name) {
+			continue
+		}
 		if ov, ok := old.getAttr(na.name); !ok || ov != na.value {
 			rt.host.SetAttr(dom, na.name, na.value)
 		}
-	}
-	// Always sync controlled DOM props (the user may have edited an <input> live).
-	for _, p := range next.props {
-		rt.host.SetProp(dom, p.name, p.value)
 	}
 
 	// Update event handlers in place without tearing down host listeners.
 	rt.patchEvents(f, next.events)
 	rt.bindRef(f, next.domRef)
+}
+
+// setProps syncs el's live DOM properties. Callers run it after the children are
+// in place: a <select>'s value only sticks once the matching <option> exists.
+func (rt *Runtime) setProps(dom HostNode, el *Element, skipInnerHTML bool) {
+	for _, p := range el.props {
+		if skipInnerHTML && p.name == "innerHTML" {
+			continue
+		}
+		rt.host.SetProp(dom, p.name, p.value)
+	}
+}
+
+// skipValueAttr reports whether attribute name is ui.Value on a <select> or
+// <textarea>. HTML has no such attribute (SSR renders a selected <option> or the
+// text content), so only the DOM property is set, as after hydration.
+func skipValueAttr(el *Element, name string) bool {
+	return name == "value" && (el.tag == "select" || el.tag == "textarea")
 }
 
 func (rt *Runtime) bindRef(f *fiber, next *DOMRef) {
@@ -859,11 +876,28 @@ func (rt *Runtime) detachEvents(f *fiber) {
 	f.eventSlots = nil
 }
 
-func (rt *Runtime) unmountFiber(f *fiber) {
-	if f == nil || f.unmounted {
-		return
+// markUnmounted flags f as unmounted, reporting false if it already was. State
+// setters check the flag under rt.mu from other goroutines (timers, RPCs).
+func (rt *Runtime) markUnmounted(f *fiber) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if f.unmounted {
+		return false
 	}
 	f.unmounted = true
+	return true
+}
+
+func (rt *Runtime) isUnmounted(f *fiber) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return f.unmounted
+}
+
+func (rt *Runtime) unmountFiber(f *fiber) {
+	if f == nil || !rt.markUnmounted(f) {
+		return
+	}
 
 	for _, raw := range f.hooks {
 		if slot, ok := raw.(*effectSlot); ok && slot.cleanup != nil {
@@ -898,10 +932,9 @@ func (rt *Runtime) unmountFiber(f *fiber) {
 }
 
 func (rt *Runtime) unmountSubtreeHooks(f *fiber) {
-	if f == nil || f.unmounted {
+	if f == nil || !rt.markUnmounted(f) {
 		return
 	}
-	f.unmounted = true
 	for _, raw := range f.hooks {
 		if slot, ok := raw.(*effectSlot); ok && slot.cleanup != nil {
 			slot.cleanup()

@@ -38,18 +38,28 @@ func (m *Mutation[Req, Resp]) Cancel() {
 // (truly parallel in native tests), hence the mutex.
 type inflight struct {
 	mu      sync.Mutex
+	closed  bool // the component unmounted
 	next    int
 	cancels map[int]context.CancelFunc
 }
 
-func (f *inflight) start() (int, context.Context) {
-	ctx, cancel := context.WithCancel(context.Background())
+func newInflight() *inflight {
+	return &inflight{cancels: map[int]context.CancelFunc{}}
+}
+
+// start registers a call. It returns ok=false after close: a handler that fires
+// after unmount sends nothing and reports nothing.
+func (f *inflight) start() (id int, ctx context.Context, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := f.next
+	if f.closed {
+		return 0, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	id = f.next
 	f.next++
 	f.cancels[id] = cancel
-	return id, ctx
+	return id, ctx, true
 }
 
 // done removes call id and reports whether it was still live (not cancelled)
@@ -76,10 +86,36 @@ func (f *inflight) live(id int) bool {
 func (f *inflight) cancelAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.cancelAllLocked()
+}
+
+func (f *inflight) cancelAllLocked() {
 	for id, cancel := range f.cancels {
 		cancel()
 		delete(f.cancels, id)
 	}
+}
+
+// open undoes close, for an effect that re-runs on the same instance.
+func (f *inflight) open() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = false
+}
+
+// close cancels every call and makes later ones dead on arrival.
+func (f *inflight) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	f.cancelAllLocked()
+}
+
+// isClosed reports whether the component unmounted.
+func (f *inflight) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
 }
 
 // UseMutation binds a typed RPC endpoint to component hook state (Pending, Err).
@@ -88,27 +124,26 @@ func (f *inflight) cancelAll() {
 func UseMutation[Req, Resp any](c *ui.Ctx, ep Endpoint[Req, Resp]) *Mutation[Req, Resp] {
 	pending, setPending := c.UseState(false)
 	errVal, setErr := c.UseState[error](nil)
-	alive := c.UseRef(true)
-	calls := c.UseRef(&inflight{cancels: map[int]context.CancelFunc{}})
+	calls := c.UseRef(newInflight())
 
 	c.UseEffect(func() func() {
-		alive.Current = true
-		return func() {
-			alive.Current = false
-			calls.Current.cancelAll()
-		}
+		calls.Current.open()
+		return calls.Current.close
 	})
 
 	exec := func(req Req, onSuccess func(Resp)) {
 		f := calls.Current
-		id, ctx := f.start()
+		id, ctx, ok := f.start()
+		if !ok {
+			return
+		}
 		setPending(true)
 		setErr(nil)
 		finish := func() {
 			resp, err := ep.Call(ctx, req)
 			live, remaining := f.done(id)
 			// Cancelled (by Cancel or unmount): the caller asked us to stop caring.
-			if !live || !alive.Current {
+			if !live {
 				return
 			}
 			setPending(remaining > 0)
@@ -133,7 +168,7 @@ func UseMutation[Req, Resp any](c *ui.Ctx, ep Endpoint[Req, Resp]) *Mutation[Req
 		run:     exec,
 		cancel: func() {
 			calls.Current.cancelAll()
-			if alive.Current {
+			if !calls.Current.isClosed() {
 				setPending(false)
 			}
 		},

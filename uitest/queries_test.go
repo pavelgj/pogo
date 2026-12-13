@@ -108,6 +108,22 @@ func TestHookAfterRenderPanicsClearly(t *testing.T) {
 	s.Unmount()
 }
 
+func TestUseContextAfterRenderPanics(t *testing.T) {
+	themeCtx := ui.NewContext("light")
+	comp := func(c *ui.Ctx) ui.Node {
+		// Wrong: UseContext in a handler would return the render-time value.
+		return ui.Button(ui.Data("testid", "b"), ui.OnClick(func() { c.UseContext(themeCtx) }))
+	}
+	s := uitest.Mount(themeCtx.Provide("dark", ui.C0(comp)))
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "after the component's render returned") {
+			t.Fatalf("unexpected panic: %q", msg)
+		}
+	}()
+	s.ByTestID("b").Click()
+}
+
 func TestNewBuildersRender(t *testing.T) {
 	html := ui.RenderToString(ui.Div(
 		ui.Details(ui.Open(true), ui.Summary(ui.Text("More"))),

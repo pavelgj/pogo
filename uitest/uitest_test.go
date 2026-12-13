@@ -231,6 +231,42 @@ func TestSVGNamespaceAndUnsafeHTML(t *testing.T) {
 	}
 }
 
+func TestHydrateSVGCamelCase(t *testing.T) {
+	grad := ui.ElNS(ui.SVGNamespace, "linearGradient", ui.ID("g"))
+	node := ui.Div(ui.Svg(
+		ui.ViewBox("0 0 24 24"),
+		ui.Defs(grad),
+		ui.ElNS(ui.SVGNamespace, "foreignObject", ui.Div(ui.Data("testid", "fo"), ui.Text("html"))),
+	))
+	s := uitest.Hydrate(node)
+	if m := s.HydrationMismatches(); len(m) != 0 {
+		t.Fatalf("unexpected mismatches: %v", m)
+	}
+	// Adopted, not recreated next to the SSR node.
+	if n := len(s.AllByTag("linearGradient")); n != 1 {
+		t.Fatalf("linearGradient count = %d, want 1\n%s", n, s.HTML())
+	}
+	if got := s.ByTag("svg").Attr("viewBox"); got != "0 0 24 24" {
+		t.Fatalf("viewBox = %q", got)
+	}
+	if ns := s.ByTestID("fo").Namespace(); ns != "" {
+		t.Fatalf("foreignObject child ns = %q, want HTML", ns)
+	}
+
+	m := uitest.Mount(node)
+	if ns := m.ByTestID("fo").Namespace(); ns != "" {
+		t.Fatalf("mounted foreignObject child ns = %q, want HTML", ns)
+	}
+
+	// Recreating a node is silent, so prove adoption with a deliberate attr
+	// difference: it's only reported when the SSR node is reused.
+	ssr := strings.Replace(ui.RenderToString(node), `id="g"`, `id="ssr"`, 1)
+	h := uitest.HydrateHTML(ssr, node)
+	if mm := h.HydrationMismatches(); len(mm) != 1 || !strings.Contains(mm[0], "linearGradient") {
+		t.Fatalf("want one id mismatch on the adopted linearGradient, got %v", mm)
+	}
+}
+
 func TestTextAreaAndSelectSSRAndChange(t *testing.T) {
 	comp := func(c *ui.Ctx) ui.Node {
 		role, setRole := c.UseState("eng")
@@ -318,5 +354,29 @@ func TestDOMRefFocusAndUnmount(t *testing.T) {
 	s.Unmount()
 	if captured.IsMounted() {
 		t.Fatal("expected DOMRef to clear on unmount")
+	}
+}
+
+// A <select> mounted on the client (not hydrated) must pick up ui.Value even
+// though its options are created after the element itself.
+func TestClientMountedSelectValue(t *testing.T) {
+	view := func(c *ui.Ctx, opts []string) ui.Node {
+		v, setV := c.UseState("stable")
+		return ui.Select(ui.Data("testid", "channel"), ui.Value(v), ui.OnChange(setV),
+			ui.Map(opts, func(o string, _ int) ui.Node { return ui.Option(ui.Key(o), ui.Value(o), ui.Text(o)) }),
+		)
+	}
+	s := uitest.Mount(ui.C(view, []string{"alpha", "stable"}))
+	sel := s.ByTestID("channel")
+	if got := sel.Value(); got != "stable" {
+		t.Fatalf("mounted select value = %q, want stable", got)
+	}
+	if sel.HasAttr("value") {
+		t.Errorf("select got a value attribute; only the property should be set")
+	}
+	// Options replaced in the same render as the value: still resolves.
+	s.Update(ui.C(view, []string{"beta", "stable", "nightly"}))
+	if got := s.ByTestID("channel").Value(); got != "stable" {
+		t.Fatalf("after options change, value = %q, want stable", got)
 	}
 }

@@ -1,11 +1,13 @@
 package e2e
 
 import (
+	"fmt"
 	"net/http"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pavelgj/pogo/e2e/harness"
 )
@@ -196,6 +198,13 @@ func testNavigation(t *testing.T, app *harness.App) {
 	if strings.Contains(p.Eval[string](`document.body.innerHTML`), "hunter2") {
 		t.Error("loader error detail leaked to the page")
 	}
+	// Clicking the failed link again retries the load (replacing the history
+	// entry, checked by the Backs below) instead of being a same-URL no-op.
+	const dataFetches = `performance.getEntriesByType("resource").filter(e => e.name.includes("/_pogo/data?path=%2Fboom")).length`
+	before := p.Eval[int](dataFetches)
+	p.Click(tid("nav-boom"))
+	p.WaitEval(fmt.Sprintf(`%s > %d`, dataFetches, before))
+	p.WaitText(tid("error-message"), "Internal server error")
 
 	p.Click(tid("nav-missing"))
 	p.WaitTextContains(tid("not-found"), "No page at /missing-page")
@@ -212,7 +221,25 @@ func testNavigation(t *testing.T, app *harness.App) {
 	p.Back()
 	p.WaitPath("/boom")
 	p.WaitText(tid("error-message"), "Internal server error")
+	p.Back()
+	p.WaitPath("/items/a%20b")
 
+	p.MustEval(`window.__spa === true`)
+
+	// A newer navigation supersedes a slow one: the slow fetch is aborted (its
+	// loader sees a cancelled context) and its response never replaces /about.
+	p.Click(tid("nav-lab"))
+	p.WaitPath("/lab")
+	p.Click(tid("nav-slow"))
+	p.WaitExists(tid("loading"))
+	p.Click(tid("nav-about"))
+	p.WaitPath("/about")
+	p.WaitExists(tid("about"))
+	time.Sleep(2 * time.Second) // outlast the slow loader
+	p.WaitPath("/about")
+	p.MustEval(`document.title === "About - testapp"`)
+	p.Click(tid("nav-lab"))
+	p.WaitEval(`/cancelled loads: [1-9]/.test(document.querySelector('[data-testid="lab-cancelled"]')?.textContent)`)
 	p.MustEval(`window.__spa === true`)
 }
 

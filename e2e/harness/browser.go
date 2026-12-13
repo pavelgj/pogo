@@ -454,10 +454,11 @@ func evalAs[T any](parent context.Context, js string) (T, error) {
 	return chromedp.Run(ctx, chromedp.Evaluate[T](js, chromedp.EvalAwaitPromise))
 }
 
-// MustEval fails the test unless the JS expression is truthy right now.
+// MustEval fails the test unless the JS expression is truthy right now. A
+// returned promise is awaited first (a bare promise would always be truthy).
 func (p *Page) MustEval(js string) {
 	p.t.Helper()
-	if !p.Eval[bool](fmt.Sprintf(`!!(%s)`, js)) {
+	if !p.Eval[bool](fmt.Sprintf(`Promise.resolve((%s)).then(v => !!v)`, js)) {
 		p.t.Fatalf("expected true: %s%s", js, p.errorSuffix())
 	}
 }

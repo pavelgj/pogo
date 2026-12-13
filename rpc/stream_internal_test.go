@@ -1,7 +1,9 @@
 package rpc
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +41,35 @@ func TestSSEParserSplitReads(t *testing.T) {
 	}
 	if got := parse(bytewise...); !reflect.DeepEqual(got, want) {
 		t.Fatalf("byte by byte: got %q, want %q", got, want)
+	}
+}
+
+func TestSSEParserCapsEventSize(t *testing.T) {
+	noop := func([]byte) error { return nil }
+	big := strings.Repeat("x", maxSSEEvent/2)
+
+	// One unterminated line.
+	var p sseParser
+	if err := p.feed([]byte("data: "+big), noop); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.feed([]byte(big+"x"), noop); !errors.Is(err, errSSEEventTooLarge) {
+		t.Fatalf("long line: err = %v", err)
+	}
+
+	// Many data lines that add up within a single event.
+	p = sseParser{}
+	err := p.feed([]byte("data: "+big+"\ndata: "+big+"\n"), noop)
+	if !errors.Is(err, errSSEEventTooLarge) {
+		t.Fatalf("multi-line event: err = %v", err)
+	}
+
+	// Events at the limit keep flowing; the cap is per event.
+	p = sseParser{}
+	var n int
+	ev := "data: " + big + "\n\n"
+	if err := p.feed([]byte(ev+ev+ev), func([]byte) error { n++; return nil }); err != nil || n != 3 {
+		t.Fatalf("n = %d, err = %v", n, err)
 	}
 }
 

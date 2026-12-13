@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/pavelgj/pogo/internal/docattr"
 	"github.com/pavelgj/pogo/ui"
 	"github.com/pavelgj/pogo/wire"
 )
@@ -16,8 +17,10 @@ import (
 //
 // When several mounted components set the same attribute, the innermost (most
 // recently mounted) one wins, and unmounting it restores the next one; with none
-// left, the document's own value comes back. An empty value means "no opinion",
-// so the hook can be called unconditionally:
+// left, the Document's own value comes back (or the attribute is removed if the
+// Document didn't set it), even on a page that was loaded with the override. The
+// value replaces the attribute; nothing is merged, class included. An empty
+// value means "no opinion", so the hook can be called unconditionally:
 //
 //	app.UseRootAttr(c, "data-theme", preview) // "" until the user picks a preview
 //
@@ -27,7 +30,10 @@ func UseRootAttr(c *ui.Ctx, name, value string) {
 	useDocAttr(c, headHTML, name, value)
 }
 
-// UseBodyAttr is UseRootAttr for <body>, e.g. app.UseBodyAttr(c, "class", "modal-open").
+// UseBodyAttr is UseRootAttr for <body>. Since values replace rather than merge,
+// prefer a data attribute for page state, so the Document's class stays intact:
+//
+//	app.UseBodyAttr(c, "data-modal", "open") // CSS: body[data-modal=open] { overflow: hidden }
 func UseBodyAttr(c *ui.Ctx, name, value string) {
 	useDocAttr(c, headBody, name, value)
 }
@@ -224,14 +230,35 @@ func (m *headManager) attrs(target headTarget) ui.Item {
 		}
 	}
 	slices.Sort(names)
-	items := make([]ui.Item, 0, len(names))
+	var set, values []string
 	for _, name := range names {
 		if e, ok := m.top(headKey{target: target, name: name}); ok {
-			items = append(items, ui.Attr(name, e.value))
+			set = append(set, name)
+			values = append(values, e.value)
 		}
 	}
-	return ui.Items(items...)
+	if len(set) == 0 {
+		return ui.Items()
+	}
+	// The values these replace (the Document's own, or nil) go in headBaseAttr,
+	// so the client restores them, not the SSR override, once the setter unmounts.
+	item := docattr.Override(set, values, func(prior []*string) (string, string) {
+		base := make(map[string]*string, len(set))
+		for i, name := range set {
+			base[name] = prior[i]
+		}
+		b, err := wire.Marshal(base)
+		if err != nil {
+			return "", ""
+		}
+		return headBaseAttr, string(b)
+	})
+	return item.(ui.Item)
 }
+
+// headBaseAttr carries {name: value-or-null} for the <html>/<body> attributes
+// SSR overrode. The client reads it into origAttrs and removes it.
+const headBaseAttr = "data-pogo-base"
 
 func compareUint(a, b uint64) int {
 	switch {

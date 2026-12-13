@@ -19,6 +19,15 @@ func TestAuth(t *testing.T) {
 		p.WaitExists(tid("beta"))
 
 		// The guarded route's loader redirects guests, also on client navigation.
+		// A push keeps the origin page in history and omits the redirecting URL.
+		p.Click(tid("nav-about"))
+		p.WaitPath("/about")
+		p.WaitExists(tid("about"))
+		p.Click(tid("nav-account"))
+		p.WaitPath("/login?next=/account")
+		p.Back()
+		p.WaitPath("/about")
+		p.WaitExists(tid("about"))
 		p.Click(tid("nav-account"))
 		p.WaitPath("/login?next=/account")
 
@@ -48,6 +57,14 @@ func TestAuth(t *testing.T) {
 		p.Click(tid("logout"))
 		p.WaitPath("/")
 		p.WaitText(tid("auth-status"), "guest")
+		// Back onto a route that now redirects replaces that entry instead of
+		// leaving /account in the address bar or wiping the forward stack.
+		p.Back()
+		p.WaitPath("/login?next=/account")
+		p.WaitExists(tid("login-submit"))
+		p.MustEval(`(history.forward(), true)`)
+		p.WaitPath("/")
+		p.WaitExists(tid("greeting"))
 		p.Goto("/account")
 		p.WaitPath("/login?next=/account")
 	})
