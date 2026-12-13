@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -224,6 +225,16 @@ func (p *Page) Goto(path string) {
 func (p *Page) GotoRaw(path string) {
 	p.t.Helper()
 	p.do("navigate to "+path, chromedp.Navigate(p.url(path)))
+}
+
+// SetTimezone overrides the page's time zone (an IANA name such as "Asia/Tokyo").
+// Call it before Goto: wasm runtimes read the zone once at startup.
+func (p *Page) SetTimezone(tz string) {
+	p.t.Helper()
+	p.do("set timezone "+tz, chromedp.Func(func(ctx context.Context, tgt *chromedp.Target) error {
+		_, err := cdp.Call(ctx, tgt, emulation.SetTimezoneOverride, emulation.SetTimezoneOverrideParams{TimezoneID: tz})
+		return err
+	}))
 }
 
 // Reload reloads the page and waits for hydration.

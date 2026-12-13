@@ -20,6 +20,7 @@
 - `c.UseDOMRef()` -> `*ui.DOMRef` (`.Focus()`, `.Blur()`, `.ScrollIntoView()`, `.IsMounted()`, `.Node()`; measurement: `.ScrollTop()`, `.SetScrollTop(px)`, `.ScrollHeight()`, `.ClientHeight()`, `.ClientWidth()`, all 0 until mounted, so read them in effects or handlers; `<dialog>`: `.ShowModal()`, `.Close()`)
 - `c.UseEffect(func() func(), deps...)` (empty deps = run once on mount)
 - `c.UseEffectAlways(func() func())`
+- `c.UseHydrated()` -> `bool`: false in SSR and the hydration render, then re-renders with true; true on first render for client-mounted components. Gate browser-only output on it (local times, localStorage, window size) so hydration matches the server HTML.
 - `c.UseContext(ctx)` -> `T`
 - `c.UseInterval(d, fn)`: calls `fn` every `d` while mounted; `d <= 0` pauses, changing `d` restarts. `c.UseTimeout(d, fn, deps...)`: calls `fn` once, `d` after mount and after each deps change (a debounce). Both always call the latest `fn`, so closures over current state are fine, and both stop on unmount. They run on a timer goroutine; setters are safe there.
 - `c.UseDocumentEvent(name, func(ui.Event))`: listens on `document` while mounted (latest fn, removed on unmount). Element handlers that call `StopPropagation` keep bubbling events from it.

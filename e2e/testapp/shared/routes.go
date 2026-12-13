@@ -43,6 +43,8 @@ type HomeProps struct {
 	// ScriptBreaker would end the inline props <script> if SSR didn't escape it.
 	ScriptBreaker string `json:"scriptBreaker"`
 	Items         []Item `json:"items"`
+	// RenderedAtMs is the server's clock, shown in the browser's zone by LocalTime.
+	RenderedAtMs int64 `json:"renderedAtMs"`
 }
 
 type ItemProps struct {

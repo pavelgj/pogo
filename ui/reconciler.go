@@ -21,6 +21,9 @@ type Runtime struct {
 	// current commit. Browsers ignore the attribute on inserted nodes, so it
 	// is focused once the commit is attached to the document.
 	pendingFocus HostNode
+	// hydrating is true while Hydrate renders the initial tree, so UseHydrated
+	// can match the server's output on that first pass.
+	hydrating bool
 }
 
 // eventSlot holds a mutable Go callback behind a single stable Host listener so
@@ -81,7 +84,9 @@ func Hydrate(host Host, container HostNode, root Node) *Runtime {
 		parent:  container,
 		current: host.FirstChild(container),
 	}
+	rt.hydrating = true
 	rt.root = rt.hydrateFiber(root, nil, container, nil, cursor)
+	rt.hydrating = false
 	for cursor.current != nil {
 		next := host.NextSibling(cursor.current)
 		host.RemoveChild(container, cursor.current)

@@ -19,6 +19,7 @@ func TestApp(t *testing.T) {
 		t.Run("assets", func(t *testing.T) { testAssets(t, app) })
 		t.Run("document", func(t *testing.T) { testDocument(t, app) })
 		t.Run("home", func(t *testing.T) { testHome(t, app) })
+		t.Run("local time", func(t *testing.T) { testLocalTime(t, app) })
 		t.Run("forms", func(t *testing.T) { testForms(t, app) })
 		t.Run("error boundary", func(t *testing.T) { testErrorBoundary(t, app) })
 		t.Run("navigation", func(t *testing.T) { testNavigation(t, app) })
@@ -124,6 +125,27 @@ func testHome(t *testing.T, app *harness.App) {
 	p.MustEval(`document.querySelector('[data-testid="item-a"]') === window.__first`)
 	p.Click(tid("add-item"))
 	p.WaitText(tid("item-n4"), "Item n4")
+}
+
+// testLocalTime covers UseHydrated: SSR renders a placeholder because the server's
+// zone means nothing to the reader, then the client fills in the browser-local time,
+// checked in a zone with an unusual offset.
+func testLocalTime(t *testing.T, app *harness.App) {
+	const sel = `[data-testid="local-time"]`
+	ssr := app.Get(t, "/").Body
+	if !regexp.MustCompile(`<time data-testid="local-time" datetime="[^"]+">--:--</time>`).MatchString(ssr) {
+		t.Errorf("SSR should render the placeholder:\n%s", ssr)
+	}
+
+	p := harness.NewPage(t, app.URL)
+	p.SetTimezone("Pacific/Chatham") // UTC+12:45, +13:45 in summer
+	p.Goto("/")
+	p.MustEval(`Intl.DateTimeFormat().resolvedOptions().timeZone === "Pacific/Chatham"`)
+	want := p.Eval[string](`(() => {
+		const d = new Date(document.querySelector('` + sel + `').dateTime);
+		return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+	})()`)
+	p.WaitText(sel, want)
 }
 
 func testForms(t *testing.T, app *harness.App) {

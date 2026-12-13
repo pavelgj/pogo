@@ -1,6 +1,7 @@
 package uitest_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,5 +44,63 @@ func TestHydrationPatchesAttributes(t *testing.T) {
 	s.Update(view("light", true))
 	if html := s.HTML(); !strings.Contains(html, `data-theme="light"`) || !strings.Contains(html, `aria-current="page"`) {
 		t.Fatalf("update after hydration: %s", html)
+	}
+}
+
+func TestUseHydrated(t *testing.T) {
+	var seen []bool
+	clock := func(c *ui.Ctx, _ struct{}) ui.Node {
+		hydrated := c.UseHydrated()
+		seen = append(seen, hydrated)
+		label := "--:--"
+		if hydrated {
+			label = "12:34"
+		}
+		return ui.Span(ui.Data("testid", "clock"), ui.Text(label))
+	}
+	page := func(c *ui.Ctx, _ struct{}) ui.Node {
+		open, setOpen := c.UseState(false)
+		return ui.Div(
+			ui.C(clock, struct{}{}),
+			ui.Button(ui.Data("testid", "open"), ui.OnClick(func() { setOpen(true) }), ui.Text("open")),
+			ui.If(open, ui.Div(ui.Data("testid", "later"), ui.C(clock, struct{}{}))),
+		)
+	}
+	root := ui.C(page, struct{}{})
+
+	// SSR renders the placeholder.
+	ssr := ui.RenderToString(root)
+	if !strings.Contains(ssr, "--:--") || strings.Contains(ssr, "12:34") {
+		t.Fatalf("SSR: %s", ssr)
+	}
+
+	// Hydration renders false (matching the server), then the effect re-renders with true.
+	seen = nil
+	s := uitest.HydrateHTML(ssr, root)
+	if got := s.HydrationMismatches(); len(got) != 0 {
+		t.Fatalf("mismatches: %q", got)
+	}
+	if len(seen) != 2 || seen[0] || !seen[1] {
+		t.Fatalf("hydrate renders = %v, want [false true]", seen)
+	}
+	if got := s.ByTestID("clock").Text(); got != "12:34" {
+		t.Fatalf("after hydration: %q", got)
+	}
+
+	// A component mounted after hydration is true on its first render.
+	seen = nil
+	s.ByTestID("open").Click()
+	if got := s.ByTestID("later").Text(); got != "12:34" {
+		t.Fatalf("client-mounted: %q", got)
+	}
+	if len(seen) == 0 || !seen[len(seen)-1] || slices.Contains(seen, false) {
+		t.Fatalf("client-mounted renders = %v, want all true", seen)
+	}
+
+	// A plain client mount never renders false.
+	seen = nil
+	uitest.Mount(root)
+	if !slices.Equal(seen, []bool{true}) {
+		t.Fatalf("mount renders = %v, want [true]", seen)
 	}
 }

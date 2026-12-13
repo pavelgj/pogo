@@ -350,6 +350,32 @@ func (c *Ctx) UseEffectAlways(fn func() func()) {
 	c.rt.queueEffect(slot)
 }
 
+// UseHydrated reports whether the component may render browser-only values. It
+// is false during SSR and the hydration render, so the client's first pass
+// matches the server HTML, then an effect flips it and the component re-renders
+// with true. Components first mounted on the client get true right away.
+//
+// Use it for output that differs between server and browser: local times
+// (time.Local is the server's zone during SSR), localStorage, window size.
+// Hydration would patch differing text, but the server HTML would show the
+// wrong value until the WASM loads, and differing attributes log warnings.
+//
+//	ts := "--:--"
+//	if c.UseHydrated() {
+//		ts = time.UnixMilli(ms).Format("15:04") // browser-local
+//	}
+func (c *Ctx) UseHydrated() bool {
+	if c.ssr {
+		return false
+	}
+	hydrated, setHydrated := c.UseState(!c.rt.hydrating)
+	c.UseEffect(func() func() {
+		setHydrated(true) // no-op (no re-render) when already true
+		return nil
+	})
+	return hydrated
+}
+
 // UseContext reads the nearest ancestor Context[T] value, or returns its default.
 func (c *Ctx) UseContext[T any](ctx *Context[T]) T {
 	if c.ctxValues != nil {

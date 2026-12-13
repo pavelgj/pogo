@@ -86,6 +86,7 @@ func main() {
 			Greeting:      "pogo",
 			ScriptBreaker: `</script><script>window.__xss = true</script>`,
 			Items:         []shared.Item{{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Bravo"}, {ID: "c", Name: "Charlie"}},
+			RenderedAtMs:  time.Now().UnixMilli(),
 		}, nil
 	})
 	srv.HandleRoute(shared.ItemRoute, func(ctx context.Context, r *http.Request) (shared.ItemProps, error) {

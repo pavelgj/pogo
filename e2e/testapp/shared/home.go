@@ -3,6 +3,7 @@ package shared
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/pavelgj/pogo/ui"
 )
@@ -29,6 +30,7 @@ func HomePage(c *ui.Ctx, props HomeProps) ui.Node {
 	return ui.Section(ui.Class("stack"),
 		ui.H1(ui.Data("testid", "greeting"), ui.Text("Hello, "+props.Greeting)),
 		ui.P(ui.Data("testid", "breaker"), ui.Text(props.ScriptBreaker)),
+		ui.P(ui.Text("Rendered at "), ui.C(LocalTime, props.RenderedAtMs)),
 		ui.Div(ui.Class("card"),
 			ui.P(ui.Data("testid", "count"), ui.Textf("Count: %d (doubled: %d)", count, doubled)),
 			ui.Button(ui.Data("testid", "inc"), ui.OnClick(func() { setCount(count + 1) }), ui.Text("+1")),
@@ -61,4 +63,16 @@ func HomePage(c *ui.Ctx, props HomeProps) ui.Node {
 			}), ui.Text("Add item")),
 		),
 	)
+}
+
+// LocalTime shows a server timestamp in the browser's time zone. SSR runs in the
+// server's zone, so it renders a placeholder rather than a wrong time; the
+// hydration render matches it and the follow-up render fills in the local time.
+func LocalTime(c *ui.Ctx, ms int64) ui.Node {
+	t := time.UnixMilli(ms)
+	label := "--:--"
+	if c.UseHydrated() {
+		label = t.Format("15:04") // time.Local is the browser's zone
+	}
+	return ui.Time(ui.Data("testid", "local-time"), ui.Attr("datetime", t.UTC().Format(time.RFC3339)), ui.Text(label))
 }
